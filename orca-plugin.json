@@ -1,0 +1,36 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-visualization",
+  "name": "Agent Swarm",
+  "version": "0.1.0",
+  "description": "Watch every running agent fly across your file tree: a live, replayable, Gource-style view of which files each agent reads, edits and creates.",
+  "author": {
+    "name": "Daniel Nussbaum"
+  },
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "swarm",
+        "title": "Agent Swarm",
+        "icon": "activity",
+        "entry": "panel/index.html"
+      }
+    ],
+    "hooks": [
+      { "event": "agent.tool.before" },
+      { "event": "agent.tool.after" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "history:read" }
+  ]
+}

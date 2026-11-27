@@ -1,0 +1,112 @@
+// Simulated agents working on a made-up repository, so the view can be tried without real agents.
+
+const REPO = [
+  'README.md', 'package.json', 'tsconfig.json', '.github/workflows/ci.yml', 'scripts/build.mjs', 'scripts/release.mjs',
+  'docs/architecture.md', 'docs/api.md', 'docs/onboarding.md',
+  'src/main.ts', 'src/app.ts', 'src/router.ts', 'src/config.ts',
+  'src/components/Button.tsx', 'src/components/Header.tsx', 'src/components/Sidebar.tsx', 'src/components/Modal.tsx',
+  'src/components/Table.tsx', 'src/components/Toast.tsx', 'src/components/forms/Input.tsx', 'src/components/forms/Select.tsx',
+  'src/hooks/useAuth.ts', 'src/hooks/useFetch.ts', 'src/hooks/useTheme.ts',
+  'src/api/client.ts', 'src/api/users.ts', 'src/api/orders.ts', 'src/api/billing.ts',
+  'src/utils/format.ts', 'src/utils/dates.ts', 'src/utils/math.ts', 'src/utils/csv.ts',
+  'src/styles/theme.css', 'src/styles/layout.css', 'src/styles/tokens.css',
+  'server/main.go', 'server/handlers/auth.go', 'server/handlers/users.go', 'server/handlers/orders.go',
+  'server/db/schema.sql', 'server/db/migrate.go', 'server/db/queries.sql', 'server/middleware/session.go',
+  'tests/app.test.ts', 'tests/router.test.ts', 'tests/api/users.test.ts', 'tests/api/orders.test.ts',
+  'assets/logo.svg', 'assets/hero.png'
+]
+
+const AGENTS = [
+  { id: 'demo-1', ws: 'web-app › auth-refactor', agent: 'claude', title: 'Refactor auth flow', focus: ['src/hooks', 'src/api', 'server/handlers', 'server/middleware'], new: ['src/hooks/useSession.ts', 'server/handlers/session.go'] },
+  { id: 'demo-2', ws: 'web-app › csv-export', agent: 'codex', title: 'Add CSV order export', focus: ['src/api', 'src/utils', 'server/db', 'tests/api'], new: ['src/api/export.ts', 'tests/api/export.test.ts', 'server/handlers/export.go'] },
+  { id: 'demo-3', ws: 'web-app › layout-fixes', agent: 'claude', title: 'Fix layout bugs', focus: ['src/components', 'src/styles'], new: ['src/components/Drawer.tsx', 'src/styles/drawer.css'] }
+]
+
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
+const rand = (a, b) => a + Math.random() * (b - a)
+const sleep = (ms, signal) =>
+  new Promise((resolve) => {
+    const t = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(t)
+      resolve()
+    })
+  })
+
+export class DemoFeed {
+  constructor({ onStart, onEnd, onStatus }) {
+    this.onStart = onStart
+    this.onEnd = onEnd
+    this.onStatus = onStatus
+    this.ctrl = null
+    this.seq = 0
+  }
+
+  get repo() {
+    return REPO
+  }
+
+  get agents() {
+    return AGENTS
+  }
+
+  start() {
+    this.stop()
+    this.ctrl = new AbortController()
+    AGENTS.forEach((a, i) => void this.run(a, this.ctrl.signal, i * 900))
+  }
+
+  stop() {
+    this.ctrl?.abort()
+    this.ctrl = null
+  }
+
+  async call(a, tool, op, files, ms, signal, detail) {
+    if (signal.aborted) return
+    const id = `demo-${++this.seq}`
+    this.onStart({ id, t: Date.now(), agent: a.agent, terminalId: a.id, workspaceId: 'demo', root: '', ws: a.ws, tool, op, files, ...(detail ? { detail } : {}) })
+    await sleep(ms, signal)
+    this.onEnd({ id, t: Date.now() })
+  }
+
+  async run(a, signal, delay) {
+    const created = new Set()
+    await sleep(delay, signal)
+    this.onStatus(a.id, 'working', a.title, a.agent)
+    while (!signal.aborted) {
+      const area = pick(a.focus)
+      const inArea = REPO.filter((f) => f.startsWith(area + '/')).concat([...created].filter((f) => f.startsWith(area)))
+      await this.call(a, pick(['Grep', 'Glob']), 'search', [area], rand(500, 1200), signal)
+      await sleep(rand(150, 500), signal)
+      const reads = Math.min(inArea.length, 2 + Math.floor(Math.random() * 3))
+      for (let i = 0; i < reads; i++) {
+        await this.call(a, 'Read', 'read', [pick(inArea)], rand(350, 900), signal)
+        await sleep(rand(100, 400), signal)
+      }
+      if (Math.random() < 0.25) {
+        this.onStatus(a.id, 'blocked')
+        await sleep(rand(1200, 2400), signal)
+        this.onStatus(a.id, 'working')
+      }
+      const edits = 1 + Math.floor(Math.random() * 2)
+      for (let i = 0; i < edits; i++) {
+        await this.call(a, pick(['Edit', 'Edit', 'MultiEdit']), 'edit', [pick(inArea)], rand(700, 1800), signal)
+        await sleep(rand(200, 600), signal)
+      }
+      const fresh = a.new.find((f) => !created.has(f))
+      if (fresh && Math.random() < 0.45) {
+        created.add(fresh)
+        await this.call(a, 'Write', 'write', [fresh], rand(900, 1800), signal)
+      }
+      if (Math.random() < 0.5) {
+        await this.call(a, 'Bash', 'exec', [], rand(1500, 3000), signal, pick(['npm test', 'go test ./...', 'npx tsc --noEmit', 'git diff --stat']))
+      }
+      if (Math.random() < 0.15) {
+        this.onStatus(a.id, 'waiting')
+        await sleep(rand(2500, 5000), signal)
+        this.onStatus(a.id, 'working')
+      }
+      await sleep(rand(300, 900), signal)
+    }
+  }
+}

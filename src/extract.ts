@@ -1,0 +1,254 @@
+// Pure helpers: work out which files a tool call touches and how. No Orca APIs here.
+import type { Op } from './protocol'
+
+export interface Extracted {
+  op: Op
+  /** Paths as the agent wrote them (absolute or relative), '/'-separated. */
+  paths: string[]
+  detail?: string
+}
+
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+
+const PATH_KEYS = new Set([
+  'file_path',
+  'filepath',
+  'filePath',
+  'path',
+  'notebook_path',
+  'target_file',
+  'targetFile',
+  'file',
+  'filename',
+  'fileName',
+  'dir_path',
+  'directory',
+  'relative_workspace_path',
+  'absolute_path'
+])
+const PATH_LIST_KEYS = new Set(['paths', 'files', 'file_paths', 'filePaths', 'targets'])
+const COMMAND_KEYS = ['command', 'cmd', 'script', 'commandLine']
+
+/** Classify a tool by its name. */
+export function opForTool(tool: string): Op {
+  const t = tool.toLowerCase()
+  if (/(^|[^a-z])(rm|delete|remove|unlink)/.test(t)) return 'delete'
+  if (/(multiedit|edit|replace|patch|update|str_replace|notebookedit)/.test(t)) return 'edit'
+  if (/(write|create|save|new_file)/.test(t)) return 'write'
+  if (/(read|view|cat|open|fetch_file|get_file)/.test(t)) return 'read'
+  if (/(grep|glob|search|find|^ls$|list|codebase)/.test(t)) return 'search'
+  if (/(bash|shell|exec|command|terminal|powershell|run)/.test(t)) return 'exec'
+  return 'other'
+}
+
+export function normalizePath(p: string, windows = false): string {
+  let s = p.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/\\/g, '/')
+  if (s.startsWith('file://')) s = decodeURIComponent(s.slice(7)).replace(/^\/([A-Za-z]:)/, '$1')
+  // Git Bash style /c/Users -> C:/Users
+  const gitBash = windows ? /^\/([a-zA-Z])\/(.*)$/.exec(s) : null
+  if (gitBash) s = `${gitBash[1].toUpperCase()}:/${gitBash[2]}`
+  if (/^[a-z]:\//.test(s)) s = s[0].toUpperCase() + s.slice(1)
+  s = s.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1')
+  if (s.startsWith('./')) s = s.slice(2)
+  return s
+}
+
+function looksLikePath(token: string): boolean {
+  if (!token || token.length > 400 || token.length < 2) return false
+  if (token.startsWith('-') || token.startsWith('$') || /^\d+([,.]\d+)*[a-z]?$/i.test(token)) return false
+  if (/[*?{}<>|;&`()[\]^+$,]/.test(token) || /^[a-z]+:\/\//i.test(token) || token.includes('=')) return false
+  if (token === '.' || token === '..' || token === '/dev/null' || /\\[sdwbSDWB.]/.test(token)) return false
+  // A slash, or a lowercase extension ("a.ts", not "Endpoint.SUBJECT" or "v1.2").
+  return /[/\\]/.test(token) ? !/^\/[^/]*$/.test(token) || /\.[a-z0-9]{1,8}$/.test(token) : /\.[a-z][a-z0-9]{0,7}$/.test(token)
+}
+
+/** Commands whose first positional argument is a pattern or script, not a file. */
+const PATTERN_FIRST = new Set(['grep', 'rg', 'egrep', 'fgrep', 'ag', 'awk', 'sed', 'select-string', 'sls', 'jq'])
+
+function positional(cmd: string, args: string[]): string[] {
+  const out: string[] = []
+  let skippedPattern = !PATTERN_FIRST.has(cmd)
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a.startsWith('-')) {
+      // -e PATTERN / -f FILE / --regexp PATTERN: the pattern is given, so files start right away.
+      if (/^(-e|--regexp|-f|--file|-pattern)$/i.test(a)) {
+        skippedPattern = true
+        i++
+      }
+      continue
+    }
+    if (!skippedPattern) {
+      skippedPattern = true
+      continue
+    }
+    out.push(a)
+  }
+  return out
+}
+
+const READ_CMDS = new Set([
+  'cat', 'head', 'tail', 'less', 'more', 'bat', 'sed', 'awk', 'grep', 'rg', 'wc', 'diff', 'type',
+  'get-content', 'gc', 'select-string', 'sls', 'nl', 'jq', 'file', 'stat', 'node', 'python', 'python3'
+])
+const SEARCH_CMDS = new Set(['ls', 'find', 'tree', 'dir', 'get-childitem', 'gci', 'fd'])
+const DELETE_CMDS = new Set(['rm', 'del', 'rmdir', 'remove-item', 'unlink', 'erase'])
+const WRITE_CMDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'tee', 'new-item', 'set-content', 'out-file', 'copy-item', 'move-item'])
+
+function tokenize(segment: string): string[] {
+  const tokens: string[] = []
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(segment))) tokens.push(m[1] ?? m[2] ?? m[3])
+  return tokens
+}
+
+/** Best-effort file extraction from a shell command line. */
+export function fromCommand(command: string): { op: Op; paths: string[] } {
+  const reads: string[] = []
+  const writes: string[] = []
+  const deletes: string[] = []
+  const searches: string[] = []
+  // Heredoc bodies are content, not arguments.
+  const body = command.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?\n\1\b/g, '')
+  for (const raw of body.split(/&&|\|\||;|\||\n/)) {
+    const segment = raw.trim()
+    if (!segment) continue
+    for (const m of segment.matchAll(/(?:^|\s)\d?>{1,2}\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g)) {
+      const target = m[1].replace(/^['"]|['"]$/g, '')
+      if (looksLikePath(target) && !target.startsWith('&')) writes.push(target)
+    }
+    const tokens = tokenize(segment.replace(/\d?>{1,2}\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g, ''))
+    let i = 0
+    while (i < tokens.length && /^(sudo|env|time|nohup|\w+=\S*)$/.test(tokens[i])) i++
+    if (tokens[i] === 'cd') continue
+    const cmd = (tokens[i] ?? '').toLowerCase().replace(/^.*[/\\]/, '').replace(/\.exe$/, '')
+    // After a search's pattern, a bare word ("backend") is a folder to search.
+    const bareOk = PATTERN_FIRST.has(cmd) || SEARCH_CMDS.has(cmd)
+    const args = positional(cmd, tokens.slice(i + 1)).filter((a) => looksLikePath(a) || (bareOk && /^[A-Za-z_][\w.-]*$/.test(a)))
+    if (DELETE_CMDS.has(cmd)) deletes.push(...args)
+    else if (WRITE_CMDS.has(cmd)) {
+      if ((cmd === 'cp' || cmd === 'mv' || cmd === 'copy-item' || cmd === 'move-item') && args.length > 1) {
+        reads.push(...args.slice(0, -1))
+        writes.push(args[args.length - 1])
+        if (cmd.startsWith('m')) deletes.push(...args.slice(0, -1))
+      } else writes.push(...args)
+    } else if (SEARCH_CMDS.has(cmd)) searches.push(...args)
+    else if (READ_CMDS.has(cmd)) reads.push(...args)
+    else if (cmd === 'git' || cmd === 'npm' || cmd === 'npx' || cmd === 'pnpm' || cmd === 'yarn') continue
+    else reads.push(...args.filter((a) => /\.[A-Za-z0-9]{1,8}$/.test(a)))
+  }
+  const op: Op = deletes.length ? 'delete' : writes.length ? 'write' : reads.length ? 'read' : searches.length ? 'search' : 'exec'
+  return { op, paths: [...writes, ...deletes, ...reads, ...searches] }
+}
+
+/** Files named by a Codex / unified apply_patch body. */
+export function fromPatch(text: string): { op: Op; paths: string[] } | null {
+  const paths: string[] = []
+  let op: Op = 'edit'
+  for (const m of text.matchAll(/^\*\*\* (Update|Add|Delete) File: (.+)$/gm)) {
+    paths.push(m[2].trim())
+    if (m[1] === 'Add' && op === 'edit') op = 'write'
+    if (m[1] === 'Delete') op = 'delete'
+  }
+  for (const m of text.matchAll(/^\*\*\* Move to: (.+)$/gm)) paths.push(m[1].trim())
+  if (!paths.length) {
+    for (const m of text.matchAll(/^\+\+\+ (?:b\/)?(.+)$/gm)) if (m[1] !== '/dev/null') paths.push(m[1].trim())
+  }
+  return paths.length ? { op, paths } : null
+}
+
+function collect(value: Json, out: { paths: string[]; strings: string[]; commands: string[] }, depth: number): void {
+  if (depth > 4 || value === null) return
+  if (typeof value === 'string') {
+    out.strings.push(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const v of value) collect(v, out, depth + 1)
+    return
+  }
+  if (typeof value !== 'object') return
+  for (const [key, v] of Object.entries(value)) {
+    if (PATH_KEYS.has(key) && typeof v === 'string') out.paths.push(v)
+    else if (PATH_LIST_KEYS.has(key) && Array.isArray(v)) {
+      for (const item of v) {
+        if (typeof item === 'string') out.paths.push(item)
+        else if (item && typeof item === 'object' && !Array.isArray(item)) collect(item, out, depth + 1)
+      }
+    } else if (COMMAND_KEYS.includes(key)) {
+      if (typeof v === 'string') out.commands.push(v)
+      else if (Array.isArray(v)) {
+        const parts = v.filter((x): x is string => typeof x === 'string')
+        // ["bash", "-lc", "real command"] -> the real command
+        out.commands.push(parts.length >= 3 && /^-\w*c$/.test(parts[1]) ? parts.slice(2).join(' ') : parts.join(' '))
+      }
+    } else collect(v, out, depth + 1)
+  }
+}
+
+/** Which files a tool call touches, and how. */
+export function extract(tool: string, input: unknown, options: { windows?: boolean } = {}): Extracted {
+  const out = { paths: [] as string[], strings: [] as string[], commands: [] as string[] }
+  if (typeof input === 'string') out.strings.push(input)
+  else collect((input ?? null) as Json, out, 0)
+
+  let op = opForTool(tool)
+  const paths: string[] = [...out.paths]
+  let detail: string | undefined
+
+  for (const s of out.strings) {
+    if (s.includes('*** Begin Patch') || /^\*\*\* (Update|Add|Delete) File:/m.test(s) || /^\+\+\+ /m.test(s)) {
+      const patch = fromPatch(s)
+      if (patch) {
+        paths.push(...patch.paths)
+        op = patch.op
+      }
+    }
+  }
+  if (out.commands.length) {
+    const command = out.commands.join(' && ')
+    detail = command.replace(/\s+/g, ' ').slice(0, 80)
+    const fromCmd = fromCommand(command)
+    if (op === 'exec' || op === 'other' || !paths.length) {
+      paths.push(...fromCmd.paths)
+      if (op === 'exec' || op === 'other') op = fromCmd.op
+    }
+  }
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const p of paths) {
+    const n = normalizePath(p, options.windows)
+    if (n && !seen.has(n)) {
+      seen.add(n)
+      unique.push(n)
+    }
+  }
+  if (!unique.length && op !== 'exec' && op !== 'search' && op !== 'other' && !detail) op = 'other'
+  return { op, paths: unique.slice(0, 24), detail }
+}
+
+/** Is `p` absolute (POSIX, Windows drive or UNC)? */
+export function isAbsolute(p: string): boolean {
+  return p.startsWith('/') || /^[A-Za-z]:\//.test(p) || p.startsWith('//')
+}
+
+/** Resolve `p` against the longest matching workspace root. */
+export function resolveRoot(
+  p: string,
+  roots: readonly { path: string; name: string }[],
+  fallbackRoot: { path: string; name: string } | null
+): { root: string; ws: string; rel: string } {
+  if (isAbsolute(p)) {
+    const lower = p.toLowerCase()
+    let best: { path: string; name: string } | null = null
+    for (const r of roots) {
+      const rp = r.path.toLowerCase()
+      if ((lower === rp || lower.startsWith(rp + '/')) && (!best || r.path.length > best.path.length)) best = r
+    }
+    if (best) return { root: best.path, ws: best.name, rel: p.slice(best.path.length + 1) || '.' }
+    return { root: '', ws: '', rel: p }
+  }
+  if (fallbackRoot) return { root: fallbackRoot.path, ws: fallbackRoot.name, rel: p }
+  return { root: '', ws: '', rel: p }
+}
