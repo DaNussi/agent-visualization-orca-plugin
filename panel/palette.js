@@ -1,0 +1,71 @@
+// Colours and file types shared by the scene and its renderer.
+
+export const OP_COLORS = {
+  read: '#4ea1ff',
+  edit: '#ffb020',
+  write: '#3ddc84',
+  delete: '#ff5c5c',
+  search: '#b07cff',
+  exec: '#8a93a6',
+  other: '#8a93a6'
+}
+
+const AGENT_HUES = [188, 322, 42, 138, 268, 12, 88, 220, 300, 160]
+
+export function hash(s) {
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
+  return h >>> 0
+}
+
+// File types, coloured roughly as code hosts colour languages so they read at a glance.
+const TYPES = [
+  ['TypeScript', '#3d8fe0', ['ts', 'tsx', 'mts', 'cts']],
+  ['JavaScript', '#f1d84b', ['js', 'jsx', 'mjs', 'cjs']],
+  ['Python', '#4b8bbe', ['py', 'pyi', 'ipynb']],
+  ['Go', '#00add8', ['go', 'mod', 'sum']],
+  ['Rust', '#dea584', ['rs']],
+  ['Java', '#d2864a', ['java', 'gradle']],
+  ['Kotlin', '#a97bff', ['kt', 'kts']],
+  ['C#', '#3aa856', ['cs', 'csproj', 'sln']],
+  ['C/C++', '#f34b7d', ['c', 'h', 'cc', 'cpp', 'hpp', 'cxx']],
+  ['Ruby', '#e0473d', ['rb', 'erb']],
+  ['PHP', '#7a86c4', ['php']],
+  ['Swift', '#f05138', ['swift']],
+  ['HTML', '#e8663d', ['html', 'htm', 'vue', 'svelte', 'astro']],
+  ['CSS', '#a074e8', ['css', 'scss', 'sass', 'less']],
+  ['Shell', '#89e051', ['sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1', 'bat', 'cmd']],
+  ['YAML', '#e8555f', ['yaml', 'yml']],
+  ['JSON', '#c9c94b', ['json', 'jsonc', 'json5']],
+  ['Config', '#b08b5c', ['toml', 'ini', 'cfg', 'conf', 'env', 'properties', 'xml', 'tf', 'hcl', 'nix', 'cue']],
+  ['SQL', '#e3a03a', ['sql', 'prisma']],
+  ['Docs', '#9aa4b2', ['md', 'mdx', 'txt', 'rst', 'adoc', 'org']],
+  ['Images', '#ff8fc8', ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico']],
+  ['Lockfiles', '#6b7380', ['lock']]
+]
+const BY_EXT = new Map()
+for (const [label, color, exts] of TYPES) for (const e of exts) BY_EXT.set(e, { label, color })
+const BY_NAME = new Map([
+  ['dockerfile', { label: 'Config', color: '#b08b5c' }],
+  ['makefile', { label: 'Shell', color: '#89e051' }],
+  ['package-lock.json', { label: 'Lockfiles', color: '#6b7380' }],
+  ['.gitignore', { label: 'Config', color: '#b08b5c' }]
+])
+
+/** The file's type label and colour; unknown extensions get a muted colour of their own. */
+export function fileType(name) {
+  const lower = name.toLowerCase()
+  const named = BY_NAME.get(lower)
+  if (named) return named
+  const dot = lower.lastIndexOf('.')
+  const ext = dot >= 0 ? lower.slice(dot + 1) : ''
+  return BY_EXT.get(ext) ?? { label: ext ? `.${ext}` : 'other', color: `hsl(${hash(ext) % 360} 22% 58%)` }
+}
+
+export function agentColor(index) {
+  return `hsl(${AGENT_HUES[index % AGENT_HUES.length]} 90% 62%)`
+}
+
+// Worktree colours, per project in the order its worktrees show up. Kept apart from the agent
+// hues' saturation so a worktree ring doesn't read as an agent.
+export const WORKTREE_COLORS = ['#2dd4bf', '#f472b6', '#facc15', '#818cf8', '#a3e635', '#fb923c', '#38bdf8', '#e879f9']

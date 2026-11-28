@@ -1,0 +1,384 @@
+// Drawing the scene: links, folders, files, beams and agents, then screen-space labels.
+
+import { OP_COLORS } from './palette.js'
+import { BEAM_FADE } from './constants.js'
+
+/** Scene methods for drawing (mixed into Scene.prototype). */
+export const renderMethods = {
+  draw(ctx, w, h, theme) {
+    const cam = this.camera
+    const s = cam.scale
+    ctx.save()
+    ctx.fillStyle = theme.bg
+    ctx.fillRect(0, 0, w, h)
+    ctx.translate(w / 2, h / 2 + 16)
+    ctx.scale(s, s)
+    ctx.translate(-cam.x, -cam.y)
+    const px = 1 / s
+
+    const graph = this.layoutMode === 'graph'
+    // Hovering a node highlights it and its links, and fades the rest (as in Obsidian).
+    const focus = this.hover && this.hover.kind !== 'agent' ? this.neighbours(this.hover.node) : null
+    // A worktree picked in a legend highlights the files it touched.
+    const wt = this.wtHover ?? this.wtPin
+    const wtDim = (n) => (!wt ? 1 : n.island !== wt.island ? 0.12 : n.dir && !n.wts?.has(wt.name) ? 0.15 : 1)
+    const dim = (n) => (focus && !focus.has(n) ? 0.18 : 1) * wtDim(n)
+
+    // Links.
+    ctx.lineCap = 'round'
+    if (graph) {
+      ctx.lineWidth = 0.9 * px
+      ctx.strokeStyle = theme.edge
+      ctx.globalAlpha = focus ? 0.35 : wt ? 0.5 : 1
+      ctx.beginPath()
+      for (const n of this.nodes) {
+        const p = n.link
+        if (!p) continue
+        ctx.moveTo(p.x, p.y)
+        ctx.lineTo(n.x, n.y)
+      }
+      ctx.stroke()
+      ctx.globalAlpha = 1
+      // Links of busy folders and of the hovered node stand out.
+      ctx.strokeStyle = theme.fg
+      ctx.lineWidth = 1.3 * px
+      for (const n of this.nodes) {
+        const p = n.link
+        if (!p) continue
+        const lit = focus ? (focus.has(n) && focus.has(p) && (n === this.hover.node || p === this.hover.node) ? 0.7 : 0) : n.heat * 0.5
+        if (lit < 0.03) continue
+        ctx.globalAlpha = lit
+        ctx.beginPath()
+        ctx.moveTo(p.x, p.y)
+        ctx.lineTo(n.x, n.y)
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
+    } else {
+      for (const d of this.dirs.values()) {
+        if (d.depth <= 1) continue // projects are separate balloons, not linked to a root
+        const p = d.parent
+        ctx.strokeStyle = d.heat * 0.6 > 0.5 ? theme.fg : theme.edge
+        ctx.lineWidth = Math.max(0.6, 2.2 - d.depth * 0.3) * px * Math.min(1.6, Math.max(0.7, s))
+        ctx.globalAlpha = dim(d)
+        ctx.beginPath()
+        ctx.moveTo(p.x, p.y)
+        ctx.lineTo(d.x, d.y)
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
+    }
+
+    // Folder dots (graph view).
+    if (graph) {
+      for (const d of this.dirs.values()) {
+        if (!d.parent || d.pass) continue
+        const r = Math.max(1.6 * px, this.dirRadius(d))
+        ctx.globalAlpha = dim(d) * (d === this.hover?.node ? 1 : 0.85)
+        ctx.fillStyle = d.heat > 0.05 || d === this.hover?.node ? theme.fg : theme.muted
+        ctx.beginPath()
+        ctx.arc(d.x, d.y, r, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.globalAlpha = 1
+    }
+
+    // Files. Plain dots (untouched, cold, no worktree ring, not hovered) are the vast majority:
+    // they are drawn in one path per colour and opacity instead of one call each.
+    const glow = theme.dark
+    const plainAlpha = graph ? (theme.dark ? 0.55 : 0.6) : theme.dark ? 0.3 : 0.4
+    const plainR = Math.max(px, 1.8)
+    const batches = new Map() // `${color}|${alpha}` -> files
+    for (const f of this.files.values()) {
+      if (f.touches || f.heat > 0 || f.deleted || f === this.hover?.node) continue
+      const alpha = plainAlpha * dim(f)
+      const key = `${f.color}|${alpha}`
+      const list = batches.get(key)
+      if (list) list.push(f)
+      else batches.set(key, [f])
+    }
+    for (const [key, list] of batches) {
+      const bar = key.lastIndexOf('|')
+      ctx.fillStyle = key.slice(0, bar)
+      ctx.globalAlpha = Number(key.slice(bar + 1))
+      ctx.beginPath()
+      for (const f of list) {
+        ctx.moveTo(f.x + plainR, f.y)
+        ctx.arc(f.x, f.y, plainR, 0, Math.PI * 2)
+      }
+      ctx.fill()
+    }
+    for (const f of this.files.values()) {
+      if (!(f.touches || f.heat > 0 || f.deleted || f === this.hover?.node)) continue
+      const touched = f.touches > 0
+      // At least ~1.5 screen pixels, so files stay visible when zoomed far out.
+      const r = Math.max((touched ? 1.5 : 1) * px, (touched ? 2.6 + Math.min(3, Math.log2(1 + f.touches) * 0.8) : 1.8) + f.heat * 3)
+      ctx.globalAlpha = (f.deleted ? 0.25 : touched ? 1 : graph ? (theme.dark ? 0.55 : 0.6) : theme.dark ? 0.3 : 0.4) * dim(f)
+      if (f === this.hover?.node) ctx.globalAlpha = 1
+      if (f.heat > 0.05) {
+        const c = OP_COLORS[f.lastOp] || f.color
+        ctx.fillStyle = c
+        ctx.globalAlpha = f.heat * (glow ? 0.35 : 0.22)
+        ctx.beginPath()
+        ctx.arc(f.x, f.y, r + 7 * f.heat + 2, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.globalAlpha = dim(f)
+      }
+      ctx.fillStyle = f.color
+      ctx.beginPath()
+      ctx.arc(f.x, f.y, r, 0, Math.PI * 2)
+      ctx.fill()
+      // Which worktrees touched it: a ring, split into one arc per worktree, once the project
+      // has more than one.
+      const mine = ringColors(f)
+      if (mine) {
+        const gap = mine.length > 1 ? 0.5 : 0
+        const span = (Math.PI * 2) / mine.length
+        ctx.lineWidth = 1.3 * px
+        ctx.globalAlpha = dim(f) * (f.deleted ? 0.4 : 0.95)
+        mine.forEach((color, i) => {
+          ctx.strokeStyle = color
+          ctx.beginPath()
+          ctx.arc(f.x, f.y, r + 2.4 * px + 0.4, -Math.PI / 2 + i * span + gap / 2, -Math.PI / 2 + (i + 1) * span - gap / 2)
+          ctx.stroke()
+        })
+      }
+    }
+    ctx.globalAlpha = 1
+
+    // Beams.
+    if (glow) ctx.globalCompositeOperation = 'lighter'
+    for (const b of this.beams) {
+      const c = b.call
+      const end = this.callEnd(c)
+      const fade = this.now > end ? 1 - (this.now - end) / BEAM_FADE : 1
+      if (fade <= 0) continue
+      const a = c.agent
+      const n = b.node
+      const color = OP_COLORS[c.op] || OP_COLORS.other
+      ctx.strokeStyle = color
+      ctx.globalAlpha = 0.55 * fade
+      ctx.lineWidth = 1.6 * px
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(n.x, n.y)
+      ctx.stroke()
+      // Packets run toward the agent for reads, toward the file for changes.
+      const inbound = c.op === 'read' || c.op === 'search'
+      ctx.fillStyle = color
+      ctx.globalAlpha = 0.95 * fade
+      for (let i = 0; i < 3; i++) {
+        let u = ((this.now - c.start) / 700 + i / 3 + b.seed) % 1
+        if (inbound) u = 1 - u
+        ctx.beginPath()
+        ctx.arc(a.x + (n.x - a.x) * u, a.y + (n.y - a.y) * u, 2.1 * px * Math.min(1.5, Math.max(0.8, s)), 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+    for (const sp of this.sparks) {
+      ctx.globalAlpha = Math.max(0, sp.life) * 0.9
+      ctx.fillStyle = sp.color
+      ctx.fillRect(sp.x - px, sp.y - px, 2.2 * px, 2.2 * px)
+    }
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
+
+    // Agents.
+    const agentDim = (a) => (wt && (a.island !== wt.island || a.worktree !== wt.name) ? 0.25 : 1)
+    for (const a of this.agents.values()) {
+      if (!this.agentVisible(a)) continue
+      const idle = a.state === 'done' || a.state === 'waiting'
+      const fade = agentDim(a)
+      ctx.globalAlpha = (idle ? 0.55 : 1) * fade
+      if (a.trail.length > 4) {
+        ctx.strokeStyle = a.color
+        ctx.lineWidth = 2 * px
+        for (let i = 2; i < a.trail.length; i += 2) {
+          ctx.globalAlpha = (i / a.trail.length) * (idle ? 0.15 : 0.35) * fade
+          ctx.beginPath()
+          ctx.moveTo(a.trail[i - 2], a.trail[i - 1])
+          ctx.lineTo(a.trail[i], a.trail[i + 1])
+          ctx.stroke()
+        }
+      }
+      ctx.globalAlpha = (idle ? 0.55 : 1) * fade
+      const r = 8 * px * Math.min(1.4, Math.max(0.85, s))
+      const pulse = a.state === 'working' ? 1 + 0.25 * Math.sin(performance.now() / 220) : 1
+      if (glow || !idle) {
+        const g = ctx.createRadialGradient(a.x, a.y, r * 0.3, a.x, a.y, r * 3 * pulse)
+        g.addColorStop(0, withAlpha(a.color, 0.55))
+        g.addColorStop(1, withAlpha(a.color, 0))
+        ctx.fillStyle = g
+        ctx.beginPath()
+        ctx.arc(a.x, a.y, r * 3 * pulse, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.fillStyle = a.color
+      ctx.beginPath()
+      ctx.arc(a.x, a.y, r, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.lineWidth = 2 * px
+      ctx.strokeStyle = theme.bg
+      ctx.stroke()
+      if (a.state === 'blocked') {
+        ctx.strokeStyle = OP_COLORS.edit
+        ctx.lineWidth = 2 * px
+        ctx.setLineDash([3 * px, 3 * px])
+        ctx.beginPath()
+        ctx.arc(a.x, a.y, r + 4 * px, 0, Math.PI * 2)
+        ctx.stroke()
+        ctx.setLineDash([])
+      }
+      if (a === this.following) {
+        // The followed agent: a slowly turning dashed ring in its colour.
+        ctx.globalAlpha = 1
+        ctx.strokeStyle = a.color
+        ctx.lineWidth = 1.6 * px
+        ctx.setLineDash([5 * px, 4 * px])
+        ctx.lineDashOffset = (-performance.now() / 60) * px
+        ctx.beginPath()
+        ctx.arc(a.x, a.y, r + 9 * px, 0, Math.PI * 2)
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.lineDashOffset = 0
+      }
+    }
+    ctx.globalAlpha = 1
+    ctx.restore()
+
+    // Labels in screen space so they stay crisp at every zoom.
+    const toScreen = (x, y) => [(x - cam.x) * s + w / 2, (y - cam.y) * s + h / 2 + 16]
+    ctx.textBaseline = 'middle'
+    ctx.font = `10px ${theme.font}`
+    ctx.fillStyle = theme.muted
+    for (const d of this.dirs.values()) {
+      if (d.depth <= 1) continue // projects get an island title instead
+      const lit = focus?.has(d)
+      if (focus && !lit && d.heat < 0.15) continue
+      if (graph) {
+        if (d.pass) continue
+        // Labels fade in as you zoom, bigger folders first; below the dot, centred.
+        const r = this.dirRadius(d) * s
+        const show = lit || d.heat > 0.15 || d.depth <= 2 ? 1 : Math.min(1, Math.max(0, (r - 3) / 3, (s - 0.9) / 0.4))
+        if (show <= 0.02) continue
+        const [x, y] = toScreen(d.x, d.y)
+        ctx.globalAlpha = Math.min(1, show * (0.7 + d.heat))
+        outlineText(ctx, d.label, x - ctx.measureText(d.label).width / 2, y + Math.max(r, 2) + 8, lit ? theme.fg : theme.muted, theme.bg)
+        continue
+      }
+      if (!(lit || d.depth <= 2 || (d.depth <= 3 && s > 0.7) || d.heat > 0.15 || s > 1.4)) continue
+      const [x, y] = toScreen(d.x, d.y)
+      ctx.globalAlpha = Math.min(1, 0.55 + d.heat)
+      ctx.fillText(d.name, x + d.radius * s * 0.4 + 4, y - d.radius * s * 0.4 - 4)
+    }
+    ctx.globalAlpha = 1
+    ctx.font = `11px ${theme.font}`
+    for (const f of this.files.values()) {
+      const lit = focus?.has(f) && (f === this.hover.node || focus.size < 40)
+      const zoomed = graph && !focus && s > 2.2 ? Math.min(1, (s - 2.2) / 0.6) * 0.8 : 0
+      if (f.heat < 0.25 && !lit && zoomed <= 0) continue
+      const [x, y] = toScreen(f.x, f.y)
+      ctx.globalAlpha = lit ? 1 : Math.max(zoomed, Math.min(1, f.heat * 1.4))
+      outlineText(ctx, f.name, x + 7, y, theme.fg, theme.bg)
+    }
+    ctx.globalAlpha = 1
+    const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+    this.drawIslandTitles(ctx, toScreen, theme, clip, wt)
+    for (const a of this.agents.values()) {
+      if (!this.agentVisible(a)) continue
+      const [x, y] = toScreen(a.x, a.y)
+      ctx.globalAlpha = (a.state === 'done' ? 0.6 : 1) * agentDim(a)
+      // "both": name on top, workspace underneath in smaller muted text.
+      const twoLines = this.labelMode === 'both' && a.ws
+      const main = clip(twoLines ? this.labelFor(a, 'name') : this.labelFor(a), 34)
+      ctx.font = `600 11px ${theme.font}`
+      outlineText(ctx, main, x - ctx.measureText(main).width / 2, twoLines ? y - 30 : y - 18, a.color, theme.bg)
+      if (twoLines) {
+        const sub = clip(a.ws, 40)
+        ctx.font = `10px ${theme.font}`
+        outlineText(ctx, sub, x - ctx.measureText(sub).width / 2, y - 17, theme.muted, theme.bg)
+      }
+    }
+    ctx.globalAlpha = 1
+  },
+
+  /**
+   * Each island's project name above it, with its worktrees as a legend underneath: a colour
+   * swatch per worktree (the colour of its rings). Their boxes are kept for pickLegend.
+   */
+  drawIslandTitles(ctx, toScreen, theme, clip, wt) {
+    this.legendBoxes = []
+    for (const isl of this.root.children) {
+      const m = isl.members
+      if (!m?.length) continue
+      let minX = Infinity
+      let maxX = -Infinity
+      let minY = Infinity
+      for (const n of m) {
+        if (n.x < minX) minX = n.x
+        if (n.x > maxX) maxX = n.x
+        if (n.y < minY) minY = n.y
+      }
+      const [x0, top] = toScreen(minX, minY)
+      const [x1] = toScreen(maxX, minY)
+      const cx = (x0 + x1) / 2
+      // A lone worktree named like its project (a plain folder) needs no legend.
+      const wts = [...isl.worktrees].filter(([name]) => isl.worktrees.size > 1 || name !== isl.name)
+      const titleY = top - (wts.length ? 30 : 14)
+      ctx.globalAlpha = wt && wt.island !== isl ? 0.35 : 0.95
+      ctx.font = `600 12px ${theme.font}`
+      const title = clip(isl.name, 32)
+      outlineText(ctx, title, cx - ctx.measureText(title).width / 2, titleY, theme.fg, theme.bg)
+      if (!wts.length) continue
+      ctx.font = `10px ${theme.font}`
+      const items = wts.map(([name, color]) => {
+        const label = clip(name, 22)
+        return { name, color, label, w: 10 + ctx.measureText(label).width }
+      })
+      const total = items.reduce((sum, it) => sum + it.w, 0) + (items.length - 1) * 10
+      let x = cx - total / 2
+      const y = top - 13
+      for (const it of items) {
+        const on = wt && wt.island === isl && wt.name === it.name
+        ctx.globalAlpha = wt && !on ? 0.4 : 1
+        ctx.fillStyle = it.color
+        ctx.beginPath()
+        ctx.arc(x + 3.5, y, 3.5, 0, Math.PI * 2)
+        ctx.fill()
+        outlineText(ctx, it.label, x + 10, y, on ? theme.fg : theme.muted, theme.bg)
+        if (this.wtPin?.island === isl && this.wtPin.name === it.name) ctx.fillRect(x + 10, y + 7, it.w - 10, 1)
+        this.legendBoxes.push({ x: x - 3, y: y - 8, w: it.w + 6, h: 16, island: isl, name: it.name })
+        x += it.w + 10
+      }
+    }
+    ctx.globalAlpha = 1
+  }
+}
+
+function outlineText(ctx, text, x, y, fill, stroke) {
+  ctx.lineWidth = 3
+  ctx.strokeStyle = stroke
+  ctx.lineJoin = 'round'
+  ctx.strokeText(text, x, y)
+  ctx.fillStyle = fill
+  ctx.fillText(text, x, y)
+}
+
+function withAlpha(hsl, a) {
+  return hsl.replace(/\)$/, ` / ${a})`)
+}
+
+/**
+ * The ring colours of the worktrees that touched a file, once its project has several worktrees.
+ * Cached on the file; worktrees are only ever added, so their count tells when to recompute.
+ */
+function ringColors(f) {
+  const all = f.island?.worktrees
+  if (!f.wts || !all || all.size < 2) return null
+  const version = all.size * 1000 + f.wts.size
+  if (f.ringVersion !== version) {
+    f.ringVersion = version
+    f.rings = [...all].filter(([name]) => f.wts.has(name)).map(([, color]) => color)
+  }
+  return f.rings
+}

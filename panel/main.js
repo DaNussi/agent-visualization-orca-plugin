@@ -387,29 +387,17 @@ async function connect() {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
-function updateHud() {
-  const agents = [...scene.agents.values()].filter((a) => scene.agentVisible(a)).sort((a, b) => b.lastActive - a.lastActive)
-  const width = canvas.clientWidth
-  const max = canvas.clientHeight < 300 ? 2 : width < 260 ? 3 : 5
-  const followed = scene.following
-  const rows = agents.slice(0, max)
-  // The followed agent always has a row, so it can be clicked off again.
-  if (followed && !rows.includes(followed)) rows[rows.length - 1] = followed
-  $('agents').innerHTML = rows
-    .map(
-      (a) =>
-        `<div class="agent${a === followed ? ' followed' : ''}" data-key="${esc(a.key)}" style="--ac:${a.color}" title="${a === followed ? 'Stop following' : 'Follow this agent'}">` +
-        `<span class="swatch" style="background:${a.color}"></span><span class="name">${esc(scene.labelFor(a))}</span>` +
-        `<span class="state ${a.state}">${esc(a.state)}</span><span class="act">${esc(a.action)}</span></div>`
-    )
-    .join('')
-  const chip = $('following')
-  chip.style.display = followed ? '' : 'none'
-  if (followed) {
-    chip.style.setProperty('--ac', followed.color)
-    $('following-name').textContent = scene.labelFor(followed, 'name') + (scene.follow.key === followed.key ? '' : ' · auto')
-  }
-  $('followActive').classList.toggle('on', scene.follow.auto)
+/** Set an element's HTML only when it changed, so rows keep their hover state and tooltips. */
+function setHtml(el, html) {
+  if (el.dataset.html === html) return
+  el.dataset.html = html
+  el.innerHTML = html
+}
+
+// File-type counts for the legend, recounted only when files were added or the scene was rebuilt.
+let typeCounts = { files: null, size: -1, touched: 0, types: [] }
+function countTypes() {
+  if (typeCounts.files === scene.files && typeCounts.size === scene.files.size && typeCounts.touchedAt === scene.touchedVersion) return typeCounts
   let touched = 0
   const types = new Map() // label -> { color, n }
   for (const f of scene.files.values()) {
@@ -418,8 +406,39 @@ function updateHud() {
     t.n++
     types.set(f.type, t)
   }
-  const top = [...types].sort((a, b) => b[1].n - a[1].n).slice(0, width < 300 ? 5 : 8)
-  $('types').innerHTML = top.map(([label, t]) => `<span style="--c:${t.color}">${esc(label)}</span>`).join('')
+  typeCounts = { files: scene.files, size: scene.files.size, touchedAt: scene.touchedVersion, touched, types: [...types].sort((a, b) => b[1].n - a[1].n) }
+  return typeCounts
+}
+
+function updateHud() {
+  const agents = [...scene.agents.values()].filter((a) => scene.agentVisible(a)).sort((a, b) => b.lastActive - a.lastActive)
+  const width = canvas.clientWidth
+  const max = canvas.clientHeight < 300 ? 2 : width < 260 ? 3 : 5
+  const followed = scene.following
+  const rows = agents.slice(0, max)
+  // The followed agent always has a row, so it can be clicked off again.
+  if (followed && !rows.includes(followed)) rows[rows.length - 1] = followed
+  setHtml(
+    $('agents'),
+    rows
+      .map(
+        (a) =>
+          `<div class="agent${a === followed ? ' followed' : ''}" data-key="${esc(a.key)}" style="--ac:${a.color}" title="${a === followed ? 'Stop following' : 'Follow this agent'}">` +
+          `<span class="swatch" style="background:${a.color}"></span><span class="name">${esc(scene.labelFor(a))}</span>` +
+          `<span class="state ${a.state}">${esc(a.state)}</span><span class="act">${esc(a.action)}</span></div>`
+      )
+      .join('')
+  )
+  const chip = $('following')
+  chip.style.display = followed ? '' : 'none'
+  if (followed) {
+    chip.style.setProperty('--ac', followed.color)
+    $('following-name').textContent = scene.labelFor(followed, 'name') + (scene.follow.key === followed.key ? '' : ' · auto')
+  }
+  $('followActive').classList.toggle('on', scene.follow.auto)
+  const { touched, types } = countTypes()
+  const top = types.slice(0, width < 300 ? 5 : 8)
+  setHtml($('types'), top.map(([label, t]) => `<span style="--c:${t.color}">${esc(label)}</span>`).join(''))
   const r = state.replay
   $('stats').textContent = scene.files.size
     ? `${touched} / ${scene.files.size} files touched` + (state.mode === 'replay' && r.events.length ? ` · ${r.idx}/${r.events.length} calls` : '')
@@ -777,9 +796,19 @@ function luminance(color) {
   return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255
 }
 
+// Stepping is cheap once the scene is at rest; drawing is not. Only redraw while something moves,
+// fades or glides, or after input, new data, a resize or a theme change: an idle panel left open
+// all day then costs next to nothing.
+let needDraw = true
+const wake = () => (needDraw = true)
+for (const type of ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'keydown', 'change', 'click']) {
+  document.addEventListener(type, wake, { capture: true, passive: true })
+}
+
 let width = 0
 let height = 0
 function resize() {
+  needDraw = true
   const dpr = window.devicePixelRatio || 1
   width = canvas.clientWidth
   height = canvas.clientHeight
@@ -798,8 +827,15 @@ function frame(t) {
   if (state.mode === 'replay') tickReplay(dt)
   const now = state.mode === 'replay' ? state.replay.now : Date.now()
   scene.step(dt, now)
+  const cam = scene.camera
+  const before = cam.x + cam.y * 1e-3 + cam.scale * 1e3
   scene.updateCamera(width, height, dt)
-  scene.draw(ctx, width, height, theme)
+  const camMoved = Math.abs(cam.x + cam.y * 1e-3 + cam.scale * 1e3 - before) > 1e-4
+  if (needDraw || scene.busy || scene.dirty || camMoved) {
+    needDraw = false
+    scene.dirty = false
+    scene.draw(ctx, width, height, theme)
+  }
   if (t - hudAt > 250) {
     hudAt = t
     updateHud()
@@ -811,7 +847,10 @@ function frame(t) {
 
 if (inOrca) {
   updateEmpty()
-  window.orca.on('theme', () => (theme = readTheme()))
+  window.orca.on('theme', () => {
+    theme = readTheme()
+    needDraw = true
+  })
   connect()
     .catch((error) => console.error('[agent-swarm] connect failed', error))
     .finally(() => void rebuild())

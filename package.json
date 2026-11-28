@@ -12,7 +12,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "node scripts/orca-types.mjs && tsc -p . --noEmit",
-    "test": "node --import ./test/register.mjs --test \"src/**/*.test.ts\"",
+    "test": "node --import ./test/register.mjs --test \"src/**/*.test.ts\" \"test/*.test.mjs\"",
     "validate": "node scripts/validate-manifest.mjs",
     "types:update": "orca plugin types . && node scripts/orca-types.mjs --update",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm run test && npm run validate"

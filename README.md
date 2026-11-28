@@ -62,7 +62,16 @@ and running state come from `agent.listSessions` (`history:read`). The panel pol
 bounded walk) so the whole repo shows dimly before files are touched.
 - `src/extract.ts` works out files and ops from tool inputs: Claude Code tools, Codex
   `apply_patch`/`shell`, and a best-effort parse of shell commands.
-- `panel/` is an HTML canvas panel (`scene.js` physics and rendering, `main.js` wiring, `demo.js`).
+- `panel/` is an HTML canvas panel, plain ES modules with no dependencies:
+  - `main.js`: wiring, data, controls, and the frame loop (it stops redrawing while the scene is at rest)
+  - `scene.js`: the scene model (folders, files, agents, tool calls), with the modules below mixed in
+  - `physics.js`: the graph view's force simulation and Barnes-Hut quadtree
+  - `tree-layout.js`: the tree view's balloon layout and island packing
+  - `camera.js`: auto-fit and following an agent
+  - `render.js`: drawing
+  - `palette.js`, `constants.js`: colours, file types and shared timings
+  - `demo.js`: the simulated agents for Demo mode
+- `test/panel.test.mjs` steps the scene headlessly: layouts, islands, worktrees, the follow camera, idling and drawing.
   Opening `panel/index.html` in a plain browser runs the demo.
 
 Transcripts are read on this machine only: agents on SSH or WSL hosts are not shown yet.

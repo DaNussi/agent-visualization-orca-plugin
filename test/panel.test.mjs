@@ -1,0 +1,229 @@
+// Panel scene tests: step the Scene headlessly (no canvas, no browser) with a fake clock and check
+// the layouts, project islands, worktrees, the follow camera, idling, and that drawing works.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+let clock = 1_000_000
+Object.defineProperty(globalThis, 'performance', { value: { now: () => clock }, configurable: true, writable: true })
+const { Scene } = await import('../panel/scene.js')
+
+const W = 1400
+const H = 1000
+const s = new Scene()
+let now = Date.now()
+const files = (p, dirs, n) => dirs.flatMap((d) => Array.from({ length: n }, (_, i) => `${p}/${d}/f${i}.ts`))
+s.addSkeleton(files('alpha', ['src', 'src/api', 'src/ui', 'test', 'docs'], 12))
+s.addSkeleton(files('beta', ['lib', 'lib/core', 'cmd', 'infra/k8s'], 14))
+s.addSkeleton(files('gamma', ['x'], 5))
+s.addSkeleton(
+  files(
+    'delta',
+    Array.from({ length: 30 }, (_, i) => 'pkg' + i + '/src'),
+    15
+  )
+)
+
+function frame(dt = 1 / 60) {
+  clock += dt * 1000
+  now += dt * 1000
+  s.step(dt, now)
+  s.updateCamera(W, H, dt)
+}
+let id = 0
+function call(agent, key, ws = 'alpha › main', dur = 800) {
+  const c = { id: `c${++id}`, t: now, end: now + dur, op: 'edit', tool: 'Edit', agent: 'claude' }
+  s.apply(c, { agentKey: agent, agentInfo: { name: agent, ws, worktree: ws.split(' › ')[1] }, targets: [key] })
+}
+
+test('the graph settles', () => {
+  // Settle the graph.
+  for (let i = 0; i < 1500; i++) frame()
+  assert.ok(s.alpha < 0.01, 'simulation comes to rest')
+})
+
+test('each project is its own island, with no overlap and no links across', () => {
+  // Islands: no node of one island inside another island's packed circle.
+  const islands = s.root.children
+  assert.equal(islands.length, 4)
+  for (const a of islands) {
+    for (const b of islands) {
+      if (a === b) continue
+      const d = Math.hypot(a.ax - b.ax, a.ay - b.ay)
+      assert.ok(d >= a.packR + b.packR, `islands ${a.name} and ${b.name} overlap: ${d.toFixed(0)} < ${(a.packR + b.packR).toFixed(0)}`)
+    }
+    for (const n of a.members) assert.equal(n.island, a)
+    for (const n of a.members) assert.ok(!n.link || n.link.island === a, 'no links across islands')
+  }
+})
+
+test('worktrees of a project share nodes by relative path', () => {
+  // Worktrees: two worktrees touching the same relative path share one node.
+  call('w1', 'alpha/src/api/f1.ts', 'alpha › main')
+  call('w2', 'alpha/src/api/f1.ts', 'alpha › feature∕x')
+  const shared = s.files.get('alpha/src/api/f1.ts')
+  assert.deepEqual([...shared.wts], ['main', 'feature∕x'])
+  assert.equal(s.files.get('alpha/src/api/f1.ts').island.worktrees.size, 2)
+})
+
+test('following an agent keeps it in view', () => {
+  // Follow agent A, working in alpha.
+  call('A', 'alpha/src/f0.ts')
+  s.setFollow('A')
+  for (let i = 0; i < 300; i++) {
+    if (i % 50 === 0) call('A', `alpha/src/f${(i / 50) % 12}.ts`)
+    frame()
+  }
+  assert.equal(s.following?.key, 'A')
+})
+
+test('the camera glides after a far move, never jumps', () => {
+  // A heads to a far file in another island: the camera must glide, never jump.
+  const target = s.files.get('delta/pkg29/src/f3.ts')
+  const start = { x: s.camera.x, y: s.camera.y, scale: s.camera.scale }
+  const dist = Math.hypot(target.x - start.x, target.y - start.y)
+  const path = []
+  for (let i = 0; i < 600; i++) {
+    if (i % 40 === 0) call('A', 'delta/pkg29/src/f3.ts', 'delta › main')
+    frame()
+    path.push({ x: s.camera.x, y: s.camera.y, scale: s.camera.scale })
+  }
+  let maxStep = 0
+  let maxScaleStep = 0
+  let maxAccel = 0
+  let minScale = Infinity
+  for (let i = 1; i < path.length; i++) {
+    const step = Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y)
+    maxStep = Math.max(maxStep, step)
+    maxScaleStep = Math.max(maxScaleStep, Math.abs(Math.log(path[i].scale / path[i - 1].scale)))
+    minScale = Math.min(minScale, path[i].scale)
+    if (i > 1) {
+      const prev = Math.hypot(path[i - 1].x - path[i - 2].x, path[i - 1].y - path[i - 2].y)
+      maxAccel = Math.max(maxAccel, Math.abs(step - prev))
+    }
+  }
+  const end = path[path.length - 1]
+  const a = s.agents.get('A')
+  const left = Math.hypot(end.x - (a.x + target.x) / 2, end.y - (a.y + target.y) / 2)
+  assert.ok(maxStep < dist * 0.04, 'no per-frame jump larger than 4% of the distance')
+  assert.ok(maxAccel < dist * 0.005, 'no sudden change of speed')
+  assert.ok(maxScaleStep < 0.05, 'zoom changes smoothly')
+  assert.ok(left < 40, 'camera arrives at the agent and its work')
+})
+
+test('switching agents flies smoothly, zooming out and back in', () => {
+  // Switch to agent D working at the far side of another island: a long flight, which should
+  // pull out on the way and come back in, all smoothly.
+  call('D', 'gamma/x/f4.ts', 'gamma › main')
+  for (let i = 0; i < 120; i++) frame()
+  s.setFollow('D')
+  const dAgent = s.agents.get('D')
+  const from = { x: s.camera.x, y: s.camera.y, scale: s.camera.scale }
+  const far = Math.hypot(dAgent.x - from.x, dAgent.y - from.y)
+  const flight = []
+  for (let i = 0; i < 360; i++) {
+    if (i % 40 === 0) call('D', 'gamma/x/f4.ts', 'gamma › main')
+    frame()
+    flight.push({ x: s.camera.x, y: s.camera.y, scale: s.camera.scale })
+  }
+  let fStep = 0
+  let fAccel = 0
+  let fZoom = 0
+  let lowest = Infinity
+  for (let i = 1; i < flight.length; i++) {
+    const step = Math.hypot(flight[i].x - flight[i - 1].x, flight[i].y - flight[i - 1].y)
+    fStep = Math.max(fStep, step)
+    fZoom = Math.max(fZoom, Math.abs(Math.log(flight[i].scale / flight[i - 1].scale)))
+    lowest = Math.min(lowest, flight[i].scale)
+    if (i > 1) fAccel = Math.max(fAccel, Math.abs(step - Math.hypot(flight[i - 1].x - flight[i - 2].x, flight[i - 1].y - flight[i - 2].y)))
+  }
+  const fEnd = flight[flight.length - 1]
+  assert.ok(fStep < far * 0.04, 'switching agents: no per-frame jump larger than 4% of the distance')
+  assert.ok(fAccel < far * 0.005, 'switching agents: no sudden change of speed')
+  assert.ok(fZoom < 0.05, 'switching agents: zoom changes smoothly')
+  assert.ok(lowest < from.scale * 0.8 && fEnd.scale > lowest * 1.2, 'a long flight zooms out and back in')
+  assert.ok(Math.hypot(fEnd.x - dAgent.x, fEnd.y - dAgent.y) < 60, 'arrives at D')
+  s.setFollow('A')
+  for (let i = 0; i < 360; i++) frame()
+})
+
+test('slow frames do not teleport the camera', () => {
+  // The same kind of flight with janky frames (up to 0.3 s): no teleport.
+  const back = s.files.get('alpha/docs/f2.ts')
+  const d2 = Math.hypot(back.x - s.camera.x, back.y - s.camera.y)
+  let worst = 0
+  for (let i = 0; i < 300; i++) {
+    if (i % 20 === 0) call('A', 'alpha/docs/f2.ts')
+    const dt = i % 7 === 3 ? 0.3 : 1 / 60
+    const before = { x: s.camera.x, y: s.camera.y }
+    frame(dt)
+    worst = Math.max(worst, Math.hypot(s.camera.x - before.x, s.camera.y - before.y) / d2)
+  }
+  assert.ok(worst < 0.25, 'a slow frame moves the camera only as far as that time allows')
+})
+
+test('follow active sticks with its pick', () => {
+  // Follow active: B and C take turns; the pick must stick for a few seconds.
+  s.setFollow(null)
+  s.follow.auto = true
+  call('B', 'gamma/x/f1.ts', 'gamma › main')
+  frame()
+  assert.equal(s.following?.key, 'B')
+  let switches = 0
+  let lastKey = 'B'
+  const picks = []
+  for (let i = 0; i < 60 * 30; i++) {
+    // B and C alternate calls every 0.5 s for 12 s, then only C works.
+    if (i % 30 === 0 && i < 60 * 12)
+      call(i % 60 === 0 ? 'B' : 'C', i % 60 === 0 ? 'gamma/x/f2.ts' : 'alpha/test/f2.ts', i % 60 === 0 ? 'gamma › main' : 'alpha › main')
+    if (i >= 60 * 12 && i % 30 === 0) call('C', 'alpha/test/f3.ts')
+    frame()
+    const k = s.following?.key
+    if (k !== lastKey) {
+      switches++
+      picks.push(`${(i / 60).toFixed(1)}s→${k}`)
+      lastKey = k
+    }
+  }
+  assert.ok(switches <= 2, 'follow active does not ping-pong')
+  assert.equal(s.following?.key, 'C', 'ends on the agent still working')
+})
+
+test('panning by hand pauses follow active', () => {
+  // Manual pan pauses follow active.
+  s.camera.manualUntil = clock + 30_000
+  frame()
+  assert.equal(s.following, null, 'manual camera pauses follow active')
+})
+
+test('the scene goes idle once nothing moves, so the panel can stop redrawing', () => {
+  for (const a of s.agents.values()) a.state = 'done'
+  let n = 0
+  do frame()
+  while (s.busy && n++ < 3000)
+  assert.equal(s.busy, false)
+  call('A', 'alpha/src/f1.ts')
+  frame()
+  assert.equal(s.busy, true, 'a new call wakes it up')
+})
+
+test('drawing works in both layouts, with hover and a pinned worktree', () => {
+  // A canvas context that accepts every call; measureText returns a width.
+  const ctx = new Proxy(
+    {},
+    {
+      get: (o, k) => (k in o ? o[k] : k === 'measureText' ? () => ({ width: 10 }) : k === 'createRadialGradient' ? () => ({ addColorStop() {} }) : () => {}),
+      set: (o, k, v) => ((o[k] = v), true)
+    }
+  )
+  const theme = { bg: '#000', fg: '#fff', muted: '#888', edge: '#333', font: 'sans-serif', dark: true }
+  for (const mode of ['graph', 'tree']) {
+    s.setLayoutMode(mode)
+    for (let i = 0; i < 30; i++) frame()
+    s.draw(ctx, W, H, theme)
+    s.hover = { kind: 'file', node: s.files.get('alpha/src/api/f1.ts') }
+    s.wtPin = { island: s.files.get('alpha/src/api/f1.ts').island, name: 'main' }
+    s.draw(ctx, W, H, { ...theme, dark: false })
+    s.hover = s.wtPin = null
+  }
+  assert.ok(s.legendBoxes.length > 0, 'worktree legends were laid out')
+})
