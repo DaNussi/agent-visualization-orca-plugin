@@ -3,7 +3,7 @@ import globals from 'globals'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
-  { ignores: ['node_modules/', '.orca/', 'dist/', 'scripts/orca-types/'] },
+  { ignores: ['node_modules/', '.orca/', '.claude/', 'dist/', 'scripts/orca-types/'] },
 
   // Shared: the recommended rules, tuned to the codebase's terse style.
   js.configs.recommended,
@@ -30,12 +30,6 @@ export default tseslint.config(
       // Type-only imports must be marked so they vanish when the .ts is loaded without a compiler.
       '@typescript-eslint/consistent-type-imports': 'error'
     }
-  },
-  {
-    // Fixture strings such as 'C:\repo\a.ts' hold "\r" and "\a" escapes. The assertions compare
-    // the same literals, so the tests are consistent; fixing the fixtures is left to the authors.
-    files: ['src/worker.test.ts'],
-    rules: { 'no-useless-escape': 'off' }
   },
 
   // Panel: plain browser ES modules.

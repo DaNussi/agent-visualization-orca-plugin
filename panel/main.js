@@ -161,7 +161,10 @@ async function rebuild() {
     state.scope === 'focused' && state.focus?.root
       ? [[state.focus.root, state.focus.ws]]
       : state.scope.startsWith('project:')
-        ? state.workspaces.filter((w) => projectOf(w.name) === state.scope.slice(8) && w.path).slice(0, 4).map((w) => [w.path, w.name])
+        ? state.workspaces
+            .filter((w) => projectOf(w.name) === state.scope.slice(8) && w.path)
+            .slice(0, 4)
+            .map((w) => [w.path, w.name])
         : []
   const skeleton = new Set()
   for (const [root, ws] of roots) {

@@ -2,40 +2,130 @@
 // tried without real agents.
 
 const WEB_APP = [
-  'README.md', 'package.json', 'tsconfig.json', '.github/workflows/ci.yml', 'scripts/build.mjs', 'scripts/release.mjs',
-  'docs/architecture.md', 'docs/api.md', 'docs/onboarding.md',
-  'src/main.ts', 'src/app.ts', 'src/router.ts', 'src/config.ts',
-  'src/components/Button.tsx', 'src/components/Header.tsx', 'src/components/Sidebar.tsx', 'src/components/Modal.tsx',
-  'src/components/Table.tsx', 'src/components/Toast.tsx', 'src/components/forms/Input.tsx', 'src/components/forms/Select.tsx',
-  'src/hooks/useAuth.ts', 'src/hooks/useFetch.ts', 'src/hooks/useTheme.ts',
-  'src/api/client.ts', 'src/api/users.ts', 'src/api/orders.ts', 'src/api/billing.ts',
-  'src/utils/format.ts', 'src/utils/dates.ts', 'src/utils/math.ts', 'src/utils/csv.ts',
-  'src/styles/theme.css', 'src/styles/layout.css', 'src/styles/tokens.css',
-  'server/main.go', 'server/handlers/auth.go', 'server/handlers/users.go', 'server/handlers/orders.go',
-  'server/db/schema.sql', 'server/db/migrate.go', 'server/db/queries.sql', 'server/middleware/session.go',
-  'tests/app.test.ts', 'tests/router.test.ts', 'tests/api/users.test.ts', 'tests/api/orders.test.ts',
-  'assets/logo.svg', 'assets/hero.png'
+  'README.md',
+  'package.json',
+  'tsconfig.json',
+  '.github/workflows/ci.yml',
+  'scripts/build.mjs',
+  'scripts/release.mjs',
+  'docs/architecture.md',
+  'docs/api.md',
+  'docs/onboarding.md',
+  'src/main.ts',
+  'src/app.ts',
+  'src/router.ts',
+  'src/config.ts',
+  'src/components/Button.tsx',
+  'src/components/Header.tsx',
+  'src/components/Sidebar.tsx',
+  'src/components/Modal.tsx',
+  'src/components/Table.tsx',
+  'src/components/Toast.tsx',
+  'src/components/forms/Input.tsx',
+  'src/components/forms/Select.tsx',
+  'src/hooks/useAuth.ts',
+  'src/hooks/useFetch.ts',
+  'src/hooks/useTheme.ts',
+  'src/api/client.ts',
+  'src/api/users.ts',
+  'src/api/orders.ts',
+  'src/api/billing.ts',
+  'src/utils/format.ts',
+  'src/utils/dates.ts',
+  'src/utils/math.ts',
+  'src/utils/csv.ts',
+  'src/styles/theme.css',
+  'src/styles/layout.css',
+  'src/styles/tokens.css',
+  'server/main.go',
+  'server/handlers/auth.go',
+  'server/handlers/users.go',
+  'server/handlers/orders.go',
+  'server/db/schema.sql',
+  'server/db/migrate.go',
+  'server/db/queries.sql',
+  'server/middleware/session.go',
+  'tests/app.test.ts',
+  'tests/router.test.ts',
+  'tests/api/users.test.ts',
+  'tests/api/orders.test.ts',
+  'assets/logo.svg',
+  'assets/hero.png'
 ]
 
 const INFRA = [
-  'README.md', 'Makefile', '.github/workflows/plan.yml', '.github/workflows/apply.yml',
-  'terraform/main.tf', 'terraform/variables.tf', 'terraform/outputs.tf', 'terraform/providers.tf',
-  'terraform/modules/vpc/main.tf', 'terraform/modules/vpc/variables.tf', 'terraform/modules/eks/main.tf', 'terraform/modules/eks/nodes.tf',
-  'terraform/modules/dns/records.tf', 'terraform/modules/dns/zones.tf',
-  'k8s/base/deployment.yaml', 'k8s/base/service.yaml', 'k8s/base/ingress.yaml', 'k8s/base/kustomization.yaml',
-  'k8s/overlays/prod/kustomization.yaml', 'k8s/overlays/prod/hpa.yaml', 'k8s/overlays/staging/kustomization.yaml',
-  'scripts/deploy.sh', 'scripts/rotate-keys.sh', 'monitoring/alerts.yaml', 'monitoring/dashboards/api.json', 'monitoring/dashboards/db.json'
+  'README.md',
+  'Makefile',
+  '.github/workflows/plan.yml',
+  '.github/workflows/apply.yml',
+  'terraform/main.tf',
+  'terraform/variables.tf',
+  'terraform/outputs.tf',
+  'terraform/providers.tf',
+  'terraform/modules/vpc/main.tf',
+  'terraform/modules/vpc/variables.tf',
+  'terraform/modules/eks/main.tf',
+  'terraform/modules/eks/nodes.tf',
+  'terraform/modules/dns/records.tf',
+  'terraform/modules/dns/zones.tf',
+  'k8s/base/deployment.yaml',
+  'k8s/base/service.yaml',
+  'k8s/base/ingress.yaml',
+  'k8s/base/kustomization.yaml',
+  'k8s/overlays/prod/kustomization.yaml',
+  'k8s/overlays/prod/hpa.yaml',
+  'k8s/overlays/staging/kustomization.yaml',
+  'scripts/deploy.sh',
+  'scripts/rotate-keys.sh',
+  'monitoring/alerts.yaml',
+  'monitoring/dashboards/api.json',
+  'monitoring/dashboards/db.json'
 ]
 
 // Project name -> its files. Worktrees of a project share the files, by relative path.
 const PROJECTS = { 'web-app': WEB_APP, infra: INFRA }
 
 const AGENTS = [
-  { id: 'demo-1', ws: 'web-app › auth-refactor', agent: 'claude', title: 'Refactor auth flow', focus: ['src/hooks', 'src/api', 'server/handlers', 'server/middleware'], new: ['src/hooks/useSession.ts', 'server/handlers/session.go'] },
-  { id: 'demo-2', ws: 'web-app › csv-export', agent: 'codex', title: 'Add CSV order export', focus: ['src/api', 'src/utils', 'server/db', 'tests/api'], new: ['src/api/export.ts', 'tests/api/export.test.ts', 'server/handlers/export.go'] },
-  { id: 'demo-3', ws: 'web-app › layout-fixes', agent: 'claude', title: 'Fix layout bugs', focus: ['src/components', 'src/styles', 'src/api'], new: ['src/components/Drawer.tsx', 'src/styles/drawer.css'] },
-  { id: 'demo-4', ws: 'infra › k8s-autoscale', agent: 'codex', title: 'Autoscale the API pods', focus: ['k8s/base', 'k8s/overlays', 'monitoring'], new: ['k8s/overlays/prod/pdb.yaml', 'monitoring/alerts-hpa.yaml'] },
-  { id: 'demo-5', ws: 'infra › dns-cleanup', agent: 'claude', title: 'Prune stale DNS records', focus: ['terraform/modules/dns', 'terraform', 'scripts', 'k8s/base'], new: ['scripts/prune-dns.sh'] }
+  {
+    id: 'demo-1',
+    ws: 'web-app › auth-refactor',
+    agent: 'claude',
+    title: 'Refactor auth flow',
+    focus: ['src/hooks', 'src/api', 'server/handlers', 'server/middleware'],
+    new: ['src/hooks/useSession.ts', 'server/handlers/session.go']
+  },
+  {
+    id: 'demo-2',
+    ws: 'web-app › csv-export',
+    agent: 'codex',
+    title: 'Add CSV order export',
+    focus: ['src/api', 'src/utils', 'server/db', 'tests/api'],
+    new: ['src/api/export.ts', 'tests/api/export.test.ts', 'server/handlers/export.go']
+  },
+  {
+    id: 'demo-3',
+    ws: 'web-app › layout-fixes',
+    agent: 'claude',
+    title: 'Fix layout bugs',
+    focus: ['src/components', 'src/styles', 'src/api'],
+    new: ['src/components/Drawer.tsx', 'src/styles/drawer.css']
+  },
+  {
+    id: 'demo-4',
+    ws: 'infra › k8s-autoscale',
+    agent: 'codex',
+    title: 'Autoscale the API pods',
+    focus: ['k8s/base', 'k8s/overlays', 'monitoring'],
+    new: ['k8s/overlays/prod/pdb.yaml', 'monitoring/alerts-hpa.yaml']
+  },
+  {
+    id: 'demo-5',
+    ws: 'infra › dns-cleanup',
+    agent: 'claude',
+    title: 'Prune stale DNS records',
+    focus: ['terraform/modules/dns', 'terraform', 'scripts', 'k8s/base'],
+    new: ['scripts/prune-dns.sh']
+  }
 ]
 
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
@@ -81,7 +171,19 @@ export class DemoFeed {
   async call(a, tool, op, files, ms, signal, detail) {
     if (signal.aborted) return
     const id = `demo-${++this.seq}`
-    this.onStart({ id, t: Date.now(), agent: a.agent, terminalId: a.id, workspaceId: 'demo', root: '', ws: a.ws, tool, op, files, ...(detail ? { detail } : {}) })
+    this.onStart({
+      id,
+      t: Date.now(),
+      agent: a.agent,
+      terminalId: a.id,
+      workspaceId: 'demo',
+      root: '',
+      ws: a.ws,
+      tool,
+      op,
+      files,
+      ...(detail ? { detail } : {})
+    })
     await sleep(ms, signal)
     this.onEnd({ id, t: Date.now() })
   }

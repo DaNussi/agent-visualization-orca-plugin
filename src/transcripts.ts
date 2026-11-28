@@ -39,7 +39,17 @@ export function parseClaudeLine(line: string, ctx: Ctx): TranscriptCall[] {
   const out: TranscriptCall[] = []
   for (const block of content) {
     if (block?.type === 'tool_use' && typeof block.id === 'string') {
-      out.push({ phase: 'start', t, id: block.id, agent: 'claude', sessionId, subagent: ctx.subagent, tool: String(block.name ?? 'tool'), input: block.input ?? {}, cwd: ctx.cwd })
+      out.push({
+        phase: 'start',
+        t,
+        id: block.id,
+        agent: 'claude',
+        sessionId,
+        subagent: ctx.subagent,
+        tool: String(block.name ?? 'tool'),
+        input: block.input ?? {},
+        cwd: ctx.cwd
+      })
     } else if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
       out.push({ phase: 'end', t, id: block.tool_use_id, agent: 'claude', sessionId, subagent: ctx.subagent })
     }
@@ -77,7 +87,18 @@ export function parseCodexLine(line: string, ctx: Ctx): TranscriptCall[] {
         input = { input: p.arguments }
       }
     }
-    return [{ phase: 'start', t, id: String(p.call_id), agent: 'codex', sessionId: ctx.sessionId, tool: String(p.name ?? (p.type === 'local_shell_call' ? 'shell' : 'tool')), input, cwd: ctx.cwd }]
+    return [
+      {
+        phase: 'start',
+        t,
+        id: String(p.call_id),
+        agent: 'codex',
+        sessionId: ctx.sessionId,
+        tool: String(p.name ?? (p.type === 'local_shell_call' ? 'shell' : 'tool')),
+        input,
+        cwd: ctx.cwd
+      }
+    ]
   }
   if ((p.type === 'function_call_output' || p.type === 'custom_tool_call_output') && p.call_id) {
     return [{ phase: 'end', t, id: String(p.call_id), agent: 'codex', sessionId: ctx.sessionId }]
@@ -107,7 +128,10 @@ export class TranscriptTailer {
   private codexRoot = ''
   private started = Date.now()
 
-  constructor(private readonly opts: TailerOptions, private readonly log: (m: string) => void = () => {}) {}
+  constructor(
+    private readonly opts: TailerOptions,
+    private readonly log: (m: string) => void = () => {}
+  ) {}
 
   private async init(): Promise<boolean> {
     if (this.fs) return true

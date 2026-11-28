@@ -42,7 +42,10 @@ export function opForTool(tool: string): Op {
 }
 
 export function normalizePath(p: string, windows = false): string {
-  let s = p.trim().replace(/^['"`]+|['"`]+$/g, '').replace(/\\/g, '/')
+  let s = p
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .replace(/\\/g, '/')
   if (s.startsWith('file://')) s = decodeURIComponent(s.slice(7)).replace(/^\/([A-Za-z]:)/, '$1')
   // Git Bash style /c/Users -> C:/Users
   const gitBash = windows ? /^\/([a-zA-Z])\/(.*)$/.exec(s) : null
@@ -88,8 +91,30 @@ function positional(cmd: string, args: string[]): string[] {
 }
 
 const READ_CMDS = new Set([
-  'cat', 'head', 'tail', 'less', 'more', 'bat', 'sed', 'awk', 'grep', 'rg', 'wc', 'diff', 'type',
-  'get-content', 'gc', 'select-string', 'sls', 'nl', 'jq', 'file', 'stat', 'node', 'python', 'python3'
+  'cat',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'bat',
+  'sed',
+  'awk',
+  'grep',
+  'rg',
+  'wc',
+  'diff',
+  'type',
+  'get-content',
+  'gc',
+  'select-string',
+  'sls',
+  'nl',
+  'jq',
+  'file',
+  'stat',
+  'node',
+  'python',
+  'python3'
 ])
 const SEARCH_CMDS = new Set(['ls', 'find', 'tree', 'dir', 'get-childitem', 'gci', 'fd'])
 const DELETE_CMDS = new Set(['rm', 'del', 'rmdir', 'remove-item', 'unlink', 'erase'])
@@ -122,7 +147,10 @@ export function fromCommand(command: string): { op: Op; paths: string[] } {
     let i = 0
     while (i < tokens.length && /^(sudo|env|time|nohup|\w+=\S*)$/.test(tokens[i])) i++
     if (tokens[i] === 'cd') continue
-    const cmd = (tokens[i] ?? '').toLowerCase().replace(/^.*[/\\]/, '').replace(/\.exe$/, '')
+    const cmd = (tokens[i] ?? '')
+      .toLowerCase()
+      .replace(/^.*[/\\]/, '')
+      .replace(/\.exe$/, '')
     // After a search's pattern, a bare word ("backend") is a folder to search.
     const bareOk = PATTERN_FIRST.has(cmd) || SEARCH_CMDS.has(cmd)
     const args = positional(cmd, tokens.slice(i + 1)).filter((a) => looksLikePath(a) || (bareOk && /^[A-Za-z_][\w.-]*$/.test(a)))

@@ -91,7 +91,10 @@ test('records tool calls, posts batches and keeps history', async () => {
   assert.equal(start[0].ws, 'repo')
   assert.deepEqual(start[0].files, ['src/a.ts'])
   assert.equal(start[0].op, 'edit')
-  assert.deepEqual(end.map((e) => e.id), ['c1'])
+  assert.deepEqual(
+    end.map((e) => e.id),
+    ['c1']
+  )
 
   const hist = await worker.request('activity.history', {})
   assert.equal(hist.events.length, 1)
@@ -104,15 +107,28 @@ test('records tool calls, posts batches and keeps history', async () => {
 test('parses Claude Code and Codex transcript lines', () => {
   const ctx = { sessionId: 'file-id', agent: 'claude' as const }
   const use = JSON.stringify({
-    type: 'assistant', timestamp: '2026-11-27T10:00:00.000Z', sessionId: 's1', cwd: 'C:\repo',
-    message: { content: [{ type: 'text', text: 'hi' }, { type: 'tool_use', id: 'toolu_1', name: 'Edit', input: { file_path: 'C:\repo\a.ts' } }] }
+    type: 'assistant',
+    timestamp: '2026-11-27T10:00:00.000Z',
+    sessionId: 's1',
+    cwd: 'C:\\repo',
+    message: {
+      content: [
+        { type: 'text', text: 'hi' },
+        { type: 'tool_use', id: 'toolu_1', name: 'Edit', input: { file_path: 'C:\\repo\\a.ts' } }
+      ]
+    }
   })
   const [start] = parseClaudeLine(use, ctx)
   assert.equal(start.phase, 'start')
   assert.equal(start.id, 'toolu_1')
   assert.equal(start.sessionId, 's1')
-  assert.equal(start.cwd, 'C:\repo')
-  const res = JSON.stringify({ type: 'user', timestamp: '2026-11-27T10:00:02.000Z', sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] } })
+  assert.equal(start.cwd, 'C:\\repo')
+  const res = JSON.stringify({
+    type: 'user',
+    timestamp: '2026-11-27T10:00:02.000Z',
+    sessionId: 's1',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] }
+  })
   const [end] = parseClaudeLine(res, ctx)
   assert.equal(end.phase, 'end')
   assert.equal(end.t - start.t, 2000)
@@ -120,7 +136,14 @@ test('parses Claude Code and Codex transcript lines', () => {
 
   const cctx = { sessionId: 'rollout', agent: 'codex' as const }
   parseCodexLine(JSON.stringify({ type: 'session_meta', payload: { id: 'c1', cwd: '/home/me/repo' } }), cctx)
-  const [call] = parseCodexLine(JSON.stringify({ type: 'response_item', timestamp: '2026-11-27T10:00:00Z', payload: { type: 'function_call', name: 'shell', arguments: '{"command":["bash","-lc","cat a.ts"]}', call_id: 'call_1' } }), cctx)
+  const [call] = parseCodexLine(
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-11-27T10:00:00Z',
+      payload: { type: 'function_call', name: 'shell', arguments: '{"command":["bash","-lc","cat a.ts"]}', call_id: 'call_1' }
+    }),
+    cctx
+  )
   assert.equal(call.sessionId, 'c1')
   assert.equal(call.cwd, '/home/me/repo')
   assert.deepEqual(call.input, { command: ['bash', '-lc', 'cat a.ts'] })
@@ -134,9 +157,21 @@ test('reads agent transcripts from disk', async () => {
   const iso = (ms: number) => new Date(ms).toISOString()
   const lines = [
     { type: 'user', timestamp: iso(now - 5000), sessionId: 'sess-1', cwd: '/work/repo', message: { content: 'please fix' } },
-    { type: 'assistant', timestamp: iso(now - 4000), sessionId: 'sess-1', cwd: '/work/repo', message: { content: [{ type: 'tool_use', id: 'toolu_a', name: 'Read', input: { file_path: '/work/repo/src/a.ts' } }] } },
+    {
+      type: 'assistant',
+      timestamp: iso(now - 4000),
+      sessionId: 'sess-1',
+      cwd: '/work/repo',
+      message: { content: [{ type: 'tool_use', id: 'toolu_a', name: 'Read', input: { file_path: '/work/repo/src/a.ts' } }] }
+    },
     { type: 'user', timestamp: iso(now - 3500), sessionId: 'sess-1', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_a', content: '...' }] } },
-    { type: 'assistant', timestamp: iso(now - 3000), sessionId: 'sess-1', cwd: '/work/repo', message: { content: [{ type: 'tool_use', id: 'toolu_b', name: 'Bash', input: { command: 'cat README.md' } }] } }
+    {
+      type: 'assistant',
+      timestamp: iso(now - 3000),
+      sessionId: 'sess-1',
+      cwd: '/work/repo',
+      message: { content: [{ type: 'tool_use', id: 'toolu_b', name: 'Bash', input: { command: 'cat README.md' } }] }
+    }
   ]
   fs.writeFileSync(path.join(project, 'sess-1.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
   main.config.transcripts = true
@@ -144,8 +179,28 @@ test('reads agent transcripts from disk', async () => {
   const host = mockHost({
     capabilities: ['storage:own', 'workspace:read', 'agent:read', 'history:read'],
     results: {
-      'workspace.list': { workspaces: [{ id: 'w9', kind: 'worktree', name: 'fix-bug', project: 'repo', path: '/work/repo', branch: 'fix', hostId: 'local' }], truncated: false },
-      'agent.listSessions': { sessions: [{ sessionId: 'sess-1', agent: 'claude', title: 'Fix the bug', workspaceId: 'w9', hostId: 'local', branch: 'fix', createdAt: now, updatedAt: now, messageCount: 3, totalTokens: 10, running: true }], truncated: false }
+      'workspace.list': {
+        workspaces: [{ id: 'w9', kind: 'worktree', name: 'fix-bug', project: 'repo', path: '/work/repo', branch: 'fix', hostId: 'local' }],
+        truncated: false
+      },
+      'agent.listSessions': {
+        sessions: [
+          {
+            sessionId: 'sess-1',
+            agent: 'claude',
+            title: 'Fix the bug',
+            workspaceId: 'w9',
+            hostId: 'local',
+            branch: 'fix',
+            createdAt: now,
+            updatedAt: now,
+            messageCount: 3,
+            totalTokens: 10,
+            running: true
+          }
+        ],
+        truncated: false
+      }
     }
   })
   const worker = await mountWorker(main, { host, hooks: HOOKS })
@@ -162,10 +217,21 @@ test('reads agent transcripts from disk', async () => {
   assert.deepEqual(first.sessions['sess-1'], { title: 'Fix the bug', running: true }, worker.logs.join('; '))
 
   // A line appended later arrives through activity.since.
-  fs.appendFileSync(path.join(project, 'sess-1.jsonl'), JSON.stringify({ type: 'user', timestamp: iso(now - 1000), sessionId: 'sess-1', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_b', content: '' }] } }) + '\n')
+  fs.appendFileSync(
+    path.join(project, 'sess-1.jsonl'),
+    JSON.stringify({
+      type: 'user',
+      timestamp: iso(now - 1000),
+      sessionId: 'sess-1',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_b', content: '' }] }
+    }) + '\n'
+  )
   await wait(1000)
   const next = await worker.request('activity.since', { rev: first.rev })
-  assert.deepEqual(next.events.map((e) => [e.id, e.end]), [['toolu_b', now - 1000]])
+  assert.deepEqual(
+    next.events.map((e) => [e.id, e.end]),
+    [['toolu_b', now - 1000]]
+  )
   await worker.deactivate()
   main.config.roots = undefined
   fs.rmSync(tmp, { recursive: true, force: true })
@@ -184,11 +250,21 @@ test('drops gitignored paths', async () => {
   })
   const worker = await mountWorker(main, { host, hooks: HOOKS })
   for (const [i, file] of ['dist/app.js', 'src/main.ts', 'debug.log', '.git/config'].entries()) {
-    await worker.hooks.fire('agent.tool.before', { agent: 'claude', workspaceId: 'g1', terminalId: 't', tool: 'Read', input: { file_path: `${root}/${file}` }, callId: `g${i}` })
+    await worker.hooks.fire('agent.tool.before', {
+      agent: 'claude',
+      workspaceId: 'g1',
+      terminalId: 't',
+      tool: 'Read',
+      input: { file_path: `${root}/${file}` },
+      callId: `g${i}`
+    })
   }
   await wait(1500)
   const { events } = await worker.request('activity.history', {})
-  assert.deepEqual(events.map((e) => e.files), [[], ['src/main.ts'], [], []])
+  assert.deepEqual(
+    events.map((e) => e.files),
+    [[], ['src/main.ts'], [], []]
+  )
   await worker.deactivate()
   fs.rmSync(repo, { recursive: true, force: true })
 })

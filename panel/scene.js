@@ -99,7 +99,25 @@ function sprout(node, key, r) {
 
 function makeDir(key, name, parent) {
   const { x, y } = sprout(parent, key, 12)
-  const d = { key, name, parent, depth: parent ? parent.depth + 1 : 0, children: [], files: [], x, y, vx: 0, vy: 0, tx: x, ty: y, radius: clusterRadius(0), ring: 0, arc: 0, extent: 0, heat: 0 }
+  const d = {
+    key,
+    name,
+    parent,
+    depth: parent ? parent.depth + 1 : 0,
+    children: [],
+    files: [],
+    x,
+    y,
+    vx: 0,
+    vy: 0,
+    tx: x,
+    ty: y,
+    radius: clusterRadius(0),
+    ring: 0,
+    arc: 0,
+    extent: 0,
+    heat: 0
+  }
   // Each project (a child of the hidden root) is an island of its own; everything below it
   // belongs to that island.
   d.island = !parent ? null : parent.parent ? parent.island : d
@@ -677,7 +695,7 @@ export class Scene {
       let y = n.y + n.vy - p.y - p.vy
       if (!x && !y) x = (Math.random() - 0.5) * 1e-6
       const len = Math.sqrt(x * x + y * y)
-      const k = ((len - (n.dir ? FILE_LINK : DIR_LINK)) / len) * alpha / Math.min(n.deg, p.deg)
+      const k = (((len - (n.dir ? FILE_LINK : DIR_LINK)) / len) * alpha) / Math.min(n.deg, p.deg)
       x *= k
       y *= k
       const b = p.deg / (p.deg + n.deg)

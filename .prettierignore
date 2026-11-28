@@ -1,5 +1,6 @@
 node_modules/
 .orca/
+.claude/
 dist/
 package-lock.json
 scripts/orca-types/
