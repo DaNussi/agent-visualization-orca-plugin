@@ -1,0 +1,8 @@
+node_modules/
+.orca/
+dist/
+package-lock.json
+scripts/orca-types/
+# Prose and the hand-laid-out panel markup (inline CSS/JS) stay as written.
+*.md
+*.html

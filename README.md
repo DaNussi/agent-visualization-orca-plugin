@@ -1,5 +1,7 @@
 # Agent Swarm — an Orca plugin
 
+[![CI](https://github.com/DaNussi/agent-visualization-orca-plugin/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/DaNussi/agent-visualization-orca-plugin/actions/workflows/ci.yml)
+
 A live, Gource-style view of every agent working in Orca. Your repository is drawn as a
 force-directed tree; each running agent is a glowing orb that flies to the files it touches, with
 a beam per tool call coloured by what it does:
@@ -73,3 +75,34 @@ orca plugin test . --json                                      # unit tests
 npx -p typescript tsc -p . --noEmit                            # type-check
 orca plugin dev request . activity.history --data '{"limit":5}' --json
 ```
+
+## Development
+
+The npm tooling needs Node 22.15 or newer (`npm install` once). The plugin itself has no runtime
+dependencies; `package.json` only holds dev tools.
+
+| script | what it does |
+| --- | --- |
+| `npm run lint` / `lint:fix` | ESLint: typescript-eslint for `src/`, browser globals for `panel/` |
+| `npm run format` / `format:check` | Prettier (no semicolons, single quotes, 160 columns) |
+| `npm run typecheck` | `tsc --noEmit` against Orca's plugin typings |
+| `npm test` | the worker tests in plain Node, without Orca (see `test/`) |
+| `npm run validate` | checks `orca-plugin.json`: required fields, semver, entry files |
+| `npm run check` | all of the above, as CI runs them |
+
+`tsconfig.json` extends `.orca/types`, which Orca writes and Git ignores. Without Orca (CI),
+`npm run typecheck` seeds it from the snapshot in `scripts/orca-types/`; refresh that snapshot
+with `npm run types:update` after upgrading Orca. `npm test` swaps `orca/testing` for a small
+stand-in (`test/orca-testing.mjs`); `orca plugin test .` still runs Orca's real test kit.
+
+GitHub Actions:
+
+- **CI** (`ci.yml`): lint, format check, type-check and manifest validation, plus the tests on
+  Linux and Windows, for every push to `master` and every pull request.
+- **Auto-format** (`autoformat.yml`): on pull requests from branches in this repository, runs
+  `prettier --write` and `eslint --fix` and pushes a fix-up commit if anything changed.
+- **CodeQL** (`codeql.yml`) and **Dependabot** (`.github/dependabot.yml`, npm and actions, weekly).
+- **Release** (`release.yml`): pushing a tag `v<version>` runs CI, checks the tag matches the
+  `version` in `orca-plugin.json`, zips the plugin (manifest, `src/` without tests, `panel/`,
+  README) and publishes a GitHub release with generated notes. To release: bump `version` in
+  `orca-plugin.json`, commit, then `git tag v0.2.0 && git push origin v0.2.0`.

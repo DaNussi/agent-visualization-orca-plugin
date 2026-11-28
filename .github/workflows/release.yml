@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Package and publish
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Check the tag matches orca-plugin.json
+        run: node scripts/validate-manifest.mjs --tag "$GITHUB_REF_NAME"
+
+      - name: Build the plugin zip
+        id: zip
+        run: |
+          id=$(node -p "require('./orca-plugin.json').id")
+          name="$id-$GITHUB_REF_NAME.zip"
+          stage=dist/stage
+          rm -rf dist && mkdir -p "$stage"
+          cp orca-plugin.json README.md "$stage/"
+          cp -R panel src "$stage/"
+          find "$stage/src" -name '*.test.*' -delete
+          (cd "$stage" && zip -r -X -q "../$name" .)
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          unzip -l "dist/$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: dist/${{ steps.zip.outputs.name }}
+        run: |
+          flags=()
+          # v1.2.3-beta.1 and the like are pre-releases.
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Agent Swarm $GITHUB_REF_NAME" "${flags[@]}"
