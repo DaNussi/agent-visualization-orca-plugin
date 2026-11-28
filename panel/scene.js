@@ -3,8 +3,8 @@
 // Pure canvas, no deps. The layouts, camera and drawing live in their own modules and are mixed
 // into Scene.prototype at the bottom of this file.
 
-import { OP_COLORS, agentColor, fileType, hash, WORKTREE_COLORS } from './palette.js'
-import { BEAM_FADE, DEFAULT_CALL_MS, GOLDEN } from './constants.js'
+import { OP_COLORS, agentColor, fileType, hash, toolKind, toolLabel, WORKTREE_COLORS } from './palette.js'
+import { BACKGROUND_MS, BEAM_FADE, DEFAULT_CALL_MS, GOLDEN, RUN_LINGER_MS, RUN_MAX_MS, SUPERSEDED_MS } from './constants.js'
 import { graphMethods } from './physics.js'
 import { clusterRadius, treeMethods } from './tree-layout.js'
 import { cameraMethods } from './camera.js'
@@ -210,10 +210,11 @@ export class Scene {
     return name
   }
 
-  /** `info` is { name?, ws?, kind?, worktree? }; known fields update an existing agent. */
+  /** `info` is { name?, ws?, kind?, worktree?, parent? }; known fields update an existing agent. */
   agent(key, info = {}) {
     let a = this.agents.get(key)
     if (a) {
+      if (info.parent) a.parent = info.parent
       if (info.name) a.name = info.name
       if (info.ws) a.ws = info.ws
       if (info.worktree) a.worktree = info.worktree
@@ -225,6 +226,8 @@ export class Scene {
       name: info.name || '',
       ws: info.ws || '',
       worktree: info.worktree || '',
+      parent: info.parent || null, // key of the agent that started this subagent
+      runs: [], // its recent tool calls, for the running-tool ring, satellites and label
       island: null,
       activeAt: 0, // wall-clock time of its last animated call (picks whom "follow active" follows)
       kind: info.kind || 'agent',
@@ -282,6 +285,7 @@ export class Scene {
     }
     this.dirty = true
     if (!instant) a.activeAt = performance.now()
+    a.lastStart = Math.max(a.lastStart ?? 0, call.t)
     const first = targets[0] ? targets[0].split('/').pop() : ''
     a.action = `${call.tool}${first ? ' ' + first : call.detail ? ' ' + call.detail : ''}`
     a.lastActive = Math.max(a.lastActive, call.end ?? call.t)
@@ -292,8 +296,21 @@ export class Scene {
       if (n.dir) n.dir.heat = Math.max(n.dir.heat, 0.6)
     }
     this.warm = true
-    const record = { id: call.id, agent: a, start: call.t, end: call.end, op: call.op, nodes }
+    const record = {
+      id: call.id,
+      agent: a,
+      start: call.t,
+      end: call.end,
+      op: call.op,
+      nodes,
+      tool: toolLabel(call.tool),
+      kind: toolKind(call.tool),
+      detail: call.detail ?? (targets[0] ? targets[0].split('/').pop() : ''),
+      bg: !!call.bg
+    }
     this.calls.set(call.id, record)
+    a.runs.push(record)
+    if (a.runs.length > 12) a.runs.splice(0, a.runs.length - 12)
     for (const n of nodes) this.beams.push({ call: record, node: n, seed: Math.random() })
     if (call.op === 'edit' || call.op === 'write' || call.op === 'delete') {
       for (const n of nodes.slice(0, 6)) this.burst(n, OP_COLORS[call.op], call.op === 'write' ? 14 : 9)
@@ -329,6 +346,25 @@ export class Scene {
 
   callEnd(c) {
     return c.end ?? Math.max(this.now, c.start + DEFAULT_CALL_MS)
+  }
+
+  /** Is this call still running? Background processes count for a while after they return. */
+  isRunning(c) {
+    if (c.bg) return this.now - c.start < BACKGROUND_MS
+    if (c.end !== undefined) return this.now < c.end
+    // No end seen. An agent only starts its next turn once all its calls have returned, so a later
+    // call means this one is over (its end was lost, or the agent was interrupted).
+    if (c.agent.lastStart > c.start + SUPERSEDED_MS) return false
+    return this.now - c.start < RUN_MAX_MS
+  }
+
+  /** An agent's running calls, oldest first, plus the label to show: the newest running call,
+   * or one that just finished (so quick calls can still be read). */
+  activity(a) {
+    const running = a.runs.filter((c) => this.isRunning(c))
+    const latest = a.runs[a.runs.length - 1]
+    const shown = running[running.length - 1] ?? (latest && this.now - (latest.end ?? latest.start) < RUN_LINGER_MS ? latest : null)
+    return { running, shown }
   }
 
   /**
@@ -424,6 +460,11 @@ export class Scene {
       a.y += a.vy * dt * 2.2
       a.trail.push(a.x, a.y)
       if (a.trail.length > 36) a.trail.splice(0, 2)
+      // Forget calls well past their end; keep animating while any is running or lingering.
+      if (a.runs.length) {
+        a.runs = a.runs.filter((c) => this.isRunning(c) || this.now - (c.end ?? c.start) < RUN_LINGER_MS + 500)
+        if (a.runs.length) busy = true
+      }
       if (this.agentVisible(a) && (a.state === 'working' || Math.abs(a.vx) + Math.abs(a.vy) > 0.5)) busy = true
     }
     return busy

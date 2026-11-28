@@ -19,6 +19,15 @@ test('classifies Claude Code tools', () => {
   assert.equal(extract('NotebookEdit', { notebook_path: '/r/n.ipynb' }).paths[0], '/r/n.ipynb')
 })
 
+test('describes tools that run something rather than touch files', () => {
+  assert.equal(extract('WebFetch', { url: 'https://example.com/docs', prompt: 'summarize' }).detail, 'https://example.com/docs')
+  assert.equal(extract('WebSearch', { query: 'orca plugin api' }).detail, 'orca plugin api')
+  assert.equal(extract('Task', { description: 'Review the  changes', prompt: 'long...' }).detail, 'Review the changes')
+  assert.equal(extract('Bash', { command: 'npm test', description: 'Run tests' }).detail, 'npm test')
+  assert.equal(extract('Bash', { command: 'npm run dev', run_in_background: true }).background, true)
+  assert.equal(extract('Bash', { command: 'npm test' }).background, undefined)
+})
+
 test('reads Codex apply_patch bodies', () => {
   const patch = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-x\n+y\n*** Add File: src/b.ts\n+new\n*** End Patch'
   const r = extract('apply_patch', { input: patch })

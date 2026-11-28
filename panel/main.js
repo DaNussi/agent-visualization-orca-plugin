@@ -1,6 +1,8 @@
 // Wires the scene to Orca: live tool calls from the worker, agent status, workspace focus,
 // Gource-style replay of the recorded history, and a demo feed.
 import { Scene } from './scene.js'
+import { TOOL_KINDS } from './palette.js'
+import { runLabel } from './render.js'
 import { DemoFeed } from './demo.js'
 
 const inOrca = typeof window.orca !== 'undefined'
@@ -44,9 +46,14 @@ function cleanTitle(title) {
 }
 
 function agentKey(a) {
-  if (a.terminalId) return a.terminalId
-  if (a.sessionId) return a.subagent ? `${a.sessionId}/${a.subagent}` : a.sessionId
+  const base = a.terminalId ?? a.sessionId
+  if (base) return a.subagent ? `${base}/${a.subagent}` : base
   return `${a.agent}:${a.workspaceId ?? a.ws}`
+}
+
+/** The agent that started a subagent (its terminal or session), else null. */
+function parentKey(a) {
+  return a.subagent ? (a.terminalId ?? a.sessionId ?? null) : null
 }
 
 const GENERIC_TITLE = /^(claude( code)?|codex|gemini|opencode|aider|cursor|amp|agent|bash|zsh|sh|pwsh|powershell|cmd|terminal|shell)( \d+)?$/i
@@ -56,7 +63,7 @@ const ordinals = new Map() // agent key -> "Claude 2" style fallback names
 function agentName(a) {
   const kind = a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Agent'
   const title = cleanTitle(state.meta.get(a.terminalId)?.title)
-  if (title && !GENERIC_TITLE.test(title)) return title
+  if (title && !GENERIC_TITLE.test(title)) return a.subagent ? `${title} ↳ subagent` : title
   const session = cleanTitle(state.sessions.get(a.sessionId)?.title)
   if (session && !GENERIC_TITLE.test(session)) {
     const short = session.length > 48 ? session.slice(0, 47) + '…' : session
@@ -117,7 +124,7 @@ function keysFor(a) {
 function show(a, instant = false) {
   if (!belongs(a)) return
   const ws = agentWorkspace(a)
-  scene.apply(a, { agentKey: agentKey(a), agentInfo: { name: agentName(a), ws, worktree: worktreeOf(ws) }, targets: keysFor(a), instant })
+  scene.apply(a, { agentKey: agentKey(a), agentInfo: { name: agentName(a), ws, worktree: worktreeOf(ws), parent: parentKey(a) }, targets: keysFor(a), instant })
   const st = state.meta.get(a.terminalId)?.state
   if (st) scene.setAgentState(agentKey(a), st)
 }
@@ -387,6 +394,19 @@ async function connect() {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
+/**
+ * The agent row's last cell: what it is running right now with a spinner and the time so far,
+ * else its last action.
+ */
+function actCell(a) {
+  const { running, shown } = scene.activity(a)
+  if (!shown || !running.includes(shown)) return `<span class="act">${esc(a.action)}</span>`
+  const color = shown.kind?.color ?? 'var(--orca-foreground, #ddd)'
+  // The row is rebuilt as the time ticks; a negative delay keeps the spinner turning smoothly.
+  const delay = -Math.round(performance.now() % 800)
+  return `<span class="act running" style="--rc:${color};--spin-delay:${delay}ms">${esc(runLabel(shown, scene.now, running.length - 1))}</span>`
+}
+
 /** Set an element's HTML only when it changed, so rows keep their hover state and tooltips. */
 function setHtml(el, html) {
   if (el.dataset.html === html) return
@@ -425,7 +445,7 @@ function updateHud() {
         (a) =>
           `<div class="agent${a === followed ? ' followed' : ''}" data-key="${esc(a.key)}" style="--ac:${a.color}" title="${a === followed ? 'Stop following' : 'Follow this agent'}">` +
           `<span class="swatch" style="background:${a.color}"></span><span class="name">${esc(scene.labelFor(a))}</span>` +
-          `<span class="state ${a.state}">${esc(a.state)}</span><span class="act">${esc(a.action)}</span></div>`
+          `<span class="state ${a.state}">${esc(a.state)}</span>${actCell(a)}</div>`
       )
       .join('')
   )
@@ -585,6 +605,9 @@ try {
   if (saved === 'name' || saved === 'workspace' || saved === 'both') setLabelMode(saved)
 } catch {}
 $('label').addEventListener('change', (e) => setLabelMode(e.target.value))
+$('kinds').innerHTML = Object.values(TOOL_KINDS)
+  .map((k) => `<span style="--c:${k.color}">${esc(k.label)}</span>`)
+  .join('')
 function setLayoutMode(mode) {
   scene.setLayoutMode(mode)
   $('layout').value = mode
@@ -754,7 +777,9 @@ function hover(e) {
     const a = hit.node
     const ws = a.ws ? `<br /><span class="sub">workspace: ${esc(a.ws)}</span>` : ''
     const act = scene.following === a ? 'click to stop following' : 'click to follow'
-    tip.innerHTML = `${esc(scene.labelFor(a, 'name'))} <span class="sub">(${esc(a.kind)})</span>${ws}<br /><span class="sub">${esc(a.state)} · ${esc(a.action || 'idle')} · ${act}</span>`
+    const { running } = scene.activity(a)
+    const runs = running.map((c) => `<br /><span class="sub run" style="--c:${c.kind?.color ?? 'currentColor'}">${esc(runLabel(c, scene.now))}</span>`).join('')
+    tip.innerHTML = `${esc(scene.labelFor(a, 'name'))} <span class="sub">(${esc(a.kind)}${a.parent ? ', subagent' : ''})</span>${ws}<br /><span class="sub">${esc(a.state)} · ${running.length ? `running ${running.length}` : esc(a.action || 'idle')} · ${act}</span>${runs}`
   }
   tip.style.display = 'block'
   const x = Math.min(sx + 12, rect.width - tip.offsetWidth - 4)

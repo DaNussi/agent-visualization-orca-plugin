@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="Agent Swarm" width="520">
+  </picture>
+</p>
+
 # Agent Swarm — an Orca plugin
 
 [![CI](https://github.com/DaNussi/agent-visualization-orca-plugin/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/DaNussi/agent-visualization-orca-plugin/actions/workflows/ci.yml)
@@ -43,6 +50,15 @@ the **Following …** chip, or drag the view to stop. Scrolling while following 
 without letting go. **Follow active** follows whichever agent is working, sticking with one for a
 few seconds (longer while it stays busy) so the camera doesn't ping-pong; dragging the view or
 **Fit** pauses it for 30 seconds. Both choices are remembered.
+
+**Running tools and processes.** While an agent runs a tool, a spinning arc circles its orb and a
+label under it says what it is running and for how long, e.g. `❯ Bash · npm test · 12s +1`. The
+agent list shows the same with a spinner. Tools that run something rather than touch files orbit
+the agent as satellites, coloured by kind: shell commands, web fetches and searches, subagents, and
+MCP tools (see the legend). Commands started in the background orbit further out on a dashed ring
+for 30 seconds, since the plugin can't see when they finish. Subagents are small orbs on a dashed
+tether to the agent that started them. A call whose end never arrives stops counting as soon as
+its agent moves on to its next turn.
 
 ## How it works
 

@@ -183,8 +183,22 @@ export const renderMethods = {
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
 
-    // Agents.
+    // Agents. Subagents hang off the agent that started them on a dashed tether.
     const agentDim = (a) => (wt && (a.island !== wt.island || a.worktree !== wt.name) ? 0.25 : 1)
+    ctx.lineWidth = 1.2 * px
+    ctx.setLineDash([4 * px, 4 * px])
+    for (const a of this.agents.values()) {
+      const up = a.parent && this.agents.get(a.parent)
+      if (!up || !this.agentVisible(a) || !this.agentVisible(up)) continue
+      ctx.strokeStyle = a.color
+      ctx.globalAlpha = 0.45 * agentDim(a)
+      ctx.beginPath()
+      ctx.moveTo(up.x, up.y)
+      ctx.lineTo(a.x, a.y)
+      ctx.stroke()
+    }
+    ctx.setLineDash([])
+    ctx.globalAlpha = 1
     for (const a of this.agents.values()) {
       if (!this.agentVisible(a)) continue
       const idle = a.state === 'done' || a.state === 'waiting'
@@ -202,7 +216,7 @@ export const renderMethods = {
         }
       }
       ctx.globalAlpha = (idle ? 0.55 : 1) * fade
-      const r = 8 * px * Math.min(1.4, Math.max(0.85, s))
+      const r = (a.parent ? 5.5 : 8) * px * Math.min(1.4, Math.max(0.85, s))
       const pulse = a.state === 'working' ? 1 + 0.25 * Math.sin(performance.now() / 220) : 1
       if (glow || !idle) {
         const g = ctx.createRadialGradient(a.x, a.y, r * 0.3, a.x, a.y, r * 3 * pulse)
@@ -229,6 +243,7 @@ export const renderMethods = {
         ctx.stroke()
         ctx.setLineDash([])
       }
+      this.drawRunning(ctx, a, r, px, theme, fade)
       if (a === this.following) {
         // The followed agent: a slowly turning dashed ring in its colour.
         ctx.globalAlpha = 1
@@ -298,7 +313,57 @@ export const renderMethods = {
         ctx.font = `10px ${theme.font}`
         outlineText(ctx, sub, x - ctx.measureText(sub).width / 2, y - 17, theme.muted, theme.bg)
       }
+      // What it is running, under the orb: "❯ Bash · npm test · 12s +1".
+      const { running, shown } = this.activity(a)
+      if (shown) {
+        const label = runLabel(shown, this.now, running.length - (running.includes(shown) ? 1 : 0), clip)
+        ctx.font = `10px ${theme.font}`
+        ctx.globalAlpha *= running.includes(shown) ? 1 : 0.6
+        outlineText(ctx, label, x - ctx.measureText(label).width / 2, y + 22, shown.kind?.color ?? OP_COLORS[shown.op] ?? theme.fg, theme.bg)
+      }
     }
+    ctx.globalAlpha = 1
+  },
+
+  /**
+   * What an agent is running: a spinning arc around its orb while any call runs (in the colour of
+   * the newest one), and a satellite per running process (shell, web, subagent, MCP) orbiting it.
+   * Background processes orbit further out on a dashed ring.
+   */
+  drawRunning(ctx, a, r, px, theme, fade) {
+    const { running } = this.activity(a)
+    if (!running.length) return
+    const t = performance.now() / 1000
+    const newest = running[running.length - 1]
+    ctx.globalAlpha = fade
+    ctx.strokeStyle = newest.kind?.color ?? OP_COLORS[newest.op] ?? OP_COLORS.other
+    ctx.lineWidth = 2 * px
+    ctx.beginPath()
+    ctx.arc(a.x, a.y, r + 4.5 * px, t * 5, t * 5 + Math.PI * 0.7)
+    ctx.stroke()
+    const procs = running.filter((c) => c.kind)
+    procs.forEach((c, i) => {
+      const orbit = r + (c.bg ? 21 : 14) * px
+      const ang = t * (c.bg ? 0.9 : 1.8) + (i * Math.PI * 2) / procs.length
+      if (c.bg) {
+        ctx.globalAlpha = 0.35 * fade
+        ctx.strokeStyle = c.kind.color
+        ctx.lineWidth = px
+        ctx.setLineDash([2 * px, 3 * px])
+        ctx.beginPath()
+        ctx.arc(a.x, a.y, orbit, 0, Math.PI * 2)
+        ctx.stroke()
+        ctx.setLineDash([])
+      }
+      ctx.globalAlpha = fade
+      ctx.fillStyle = c.kind.color
+      ctx.beginPath()
+      ctx.arc(a.x + Math.cos(ang) * orbit, a.y + Math.sin(ang) * orbit, 3.2 * px, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = theme.bg
+      ctx.lineWidth = 1.2 * px
+      ctx.stroke()
+    })
     ctx.globalAlpha = 1
   },
 
@@ -353,6 +418,19 @@ export const renderMethods = {
     }
     ctx.globalAlpha = 1
   }
+}
+
+/** "❯ Bash · npm test · 12s +1": icon, tool, detail, time so far (after a moment), others running. */
+export function runLabel(c, now, others = 0, clip = (s) => s) {
+  const secs = Math.floor(((c.end !== undefined && !c.bg ? Math.min(now, c.end) : now) - c.start) / 1000)
+  const time = secs >= 2 ? ` · ${formatSecs(secs)}` : ''
+  const icon = c.kind ? c.kind.icon + ' ' : ''
+  const what = c.detail ? `${c.tool} · ${clip(c.detail, 34)}` : c.tool
+  return `${icon}${what}${c.bg ? ' · background' : ''}${time}${others > 0 ? ` +${others}` : ''}`
+}
+
+export function formatSecs(secs) {
+  return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, '0')}s`
 }
 
 function outlineText(ctx, text, x, y, fill, stroke) {

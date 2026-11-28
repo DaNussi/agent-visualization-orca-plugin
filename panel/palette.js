@@ -69,3 +69,28 @@ export function agentColor(index) {
 // Worktree colours, per project in the order its worktrees show up. Kept apart from the agent
 // hues' saturation so a worktree ring doesn't read as an agent.
 export const WORKTREE_COLORS = ['#2dd4bf', '#f472b6', '#facc15', '#818cf8', '#a3e635', '#fb923c', '#38bdf8', '#e879f9']
+
+// Tools that run something rather than touch files: shown as satellites around their agent while
+// they run. File tools (read, edit, search...) already show as beams to the files.
+export const TOOL_KINDS = {
+  shell: { label: 'shell', color: '#5eead4', icon: '❯' },
+  web: { label: 'web', color: '#7dd3fc', icon: '⊕' },
+  agent: { label: 'subagent', color: '#f9a8d4', icon: '◎' },
+  mcp: { label: 'MCP', color: '#bef264', icon: '⬡' }
+}
+
+/** The kind of process a tool runs (see TOOL_KINDS), or null for a file tool. */
+export function toolKind(tool) {
+  const t = String(tool).toLowerCase()
+  if (/^mcp_/.test(t)) return TOOL_KINDS.mcp
+  if (/^(task|agent)$|subagent|spawn_agent/.test(t)) return TOOL_KINDS.agent
+  if (/^web|web_?(fetch|search)|http_?request|browser|fetch_?url/.test(t)) return TOOL_KINDS.web
+  if (/bash|shell|exec|command|terminal|powershell|^run/.test(t)) return TOOL_KINDS.shell
+  return null
+}
+
+/** A tool's name for people: "mcp__github__create_pr" -> "github · create_pr". */
+export function toolLabel(tool) {
+  const m = /^mcp__([^_].*?)__(.+)$/.exec(String(tool))
+  return m ? `${m[1]} · ${m[2]}` : String(tool)
+}

@@ -27,8 +27,10 @@ export interface Activity {
   op: Op
   /** Paths relative to `root` ('/'-separated); absolute when outside every workspace. */
   files: string[]
-  /** Short human text, e.g. the start of a shell command. */
+  /** Short human text: the start of a shell command, a URL, a subagent's task. */
   detail?: string
+  /** Started in the background: the process keeps running after the call returns. */
+  bg?: boolean
   /** Where the call was seen. */
   src?: 'hook' | 'transcript'
   /** Bumped when the call starts or ends; `activity.since` returns calls above a cursor. */

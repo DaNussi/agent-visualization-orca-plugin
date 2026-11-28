@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Agent Swarm">
+  <title>Agent Swarm</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#161b26"/>
+      <stop offset="1" stop-color="#0a0d14"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3fdcf5" stop-opacity="0.75"/>
+      <stop offset="0.45" stop-color="#3fdcf5" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#3fdcf5" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hot" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb020" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#ffb020" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="372" y1="150" x2="392" y2="330">
+      <stop offset="0" stop-color="#3fdcf5"/>
+      <stop offset="1" stop-color="#ffb020"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="3" y="3" width="506" height="506" rx="109" fill="none" stroke="#ffffff" stroke-opacity="0.06" stroke-width="6"/>
+
+  <!-- The repository as a graph: a hub folder, sub-folders, and files around them. -->
+  <g stroke="#8b95a7" stroke-opacity="0.55" stroke-width="5" stroke-linecap="round">
+    <line x1="226" y1="290" x2="138" y2="208"/>
+    <line x1="226" y1="290" x2="168" y2="390"/>
+    <line x1="226" y1="290" x2="322" y2="352"/>
+    <line x1="138" y1="208" x2="96" y2="164"/>
+    <line x1="138" y1="208" x2="150" y2="142"/>
+    <line x1="138" y1="208" x2="84" y2="232"/>
+    <line x1="168" y1="390" x2="118" y2="420"/>
+    <line x1="168" y1="390" x2="184" y2="446"/>
+    <line x1="168" y1="390" x2="112" y2="358"/>
+    <line x1="322" y1="352" x2="392" y2="330"/>
+    <line x1="322" y1="352" x2="372" y2="410"/>
+    <line x1="322" y1="352" x2="300" y2="420"/>
+  </g>
+
+  <!-- Folders -->
+  <g fill="#c3cad6">
+    <circle cx="226" cy="290" r="22"/>
+    <circle cx="138" cy="208" r="13"/>
+    <circle cx="168" cy="390" r="13"/>
+    <circle cx="322" cy="352" r="13"/>
+  </g>
+
+  <!-- Files, coloured by type -->
+  <circle cx="96" cy="164" r="11" fill="#3d8fe0"/>
+  <circle cx="150" cy="142" r="11" fill="#3d8fe0"/>
+  <circle cx="84" cy="232" r="11" fill="#f1d84b"/>
+  <circle cx="118" cy="420" r="11" fill="#d2864a"/>
+  <circle cx="184" cy="446" r="11" fill="#d2864a"/>
+  <circle cx="112" cy="358" r="11" fill="#3ddc84"/>
+  <circle cx="372" cy="410" r="11" fill="#3d8fe0"/>
+  <circle cx="300" cy="420" r="11" fill="#e8555f"/>
+
+  <!-- The file being edited glows -->
+  <circle cx="392" cy="330" r="44" fill="url(#hot)"/>
+  <circle cx="392" cy="330" r="14" fill="#ffb020"/>
+
+  <!-- Agent orb with its beam to the file -->
+  <line x1="372" y1="150" x2="392" y2="330" stroke="url(#beam)" stroke-width="7" stroke-linecap="round" stroke-opacity="0.9"/>
+  <circle cx="378" cy="204" r="7" fill="#7fe9fa"/>
+  <circle cx="386" cy="270" r="7" fill="#ffc95a"/>
+  <circle cx="372" cy="150" r="96" fill="url(#glow)"/>
+  <circle cx="372" cy="150" r="36" fill="#3fdcf5"/>
+  <circle cx="372" cy="150" r="36" fill="none" stroke="#0a0d14" stroke-width="7"/>
+  <circle cx="372" cy="150" r="52" fill="none" stroke="#3fdcf5" stroke-width="5" stroke-dasharray="16 12" stroke-opacity="0.85"/>
+</svg>

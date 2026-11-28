@@ -206,6 +206,67 @@ test('the scene goes idle once nothing moves, so the panel can stop redrawing', 
   assert.equal(s.busy, true, 'a new call wakes it up')
 })
 
+test('running tools: a ring, satellites and a label while they run, then gone', async () => {
+  const { runLabel } = await import('../panel/render.js')
+  const start = now
+  const mk = (id, tool, detail, extra = {}) =>
+    s.apply(
+      { id, t: now, op: 'exec', tool, agent: 'claude', detail, ...extra },
+      { agentKey: 'R', agentInfo: { name: 'R', ws: 'alpha › main', worktree: 'main' }, targets: [] }
+    )
+  mk('r1', 'Bash', 'npm run build')
+  mk('r2', 'WebFetch', 'https://example.com')
+  mk('r3', 'Bash', 'npm run dev', { bg: true })
+  mk('r4', 'mcp__github__create_pull_request', 'Fix it')
+  const r = s.agents.get('R')
+  for (let i = 0; i < 180; i++) frame() // 3 s
+  let act = s.activity(r)
+  assert.deepEqual(
+    act.running.map((c) => c.kind?.label),
+    ['shell', 'web', 'shell', 'MCP']
+  )
+  assert.equal(act.shown.tool, 'github · create_pull_request')
+  assert.equal(runLabel(act.running[0], now), '❯ Bash · npm run build · 3s')
+  assert.equal(runLabel(act.running[2], now), '❯ Bash · npm run dev · background · 3s')
+  assert.equal(s.busy, true)
+  s.end('r1', now)
+  s.end('r2', now)
+  s.end('r3', start + 300) // returns at once, keeps running in the background
+  s.end('r4', now)
+  for (let i = 0; i < 180; i++) frame()
+  act = s.activity(r)
+  assert.deepEqual(
+    act.running.map((c) => c.detail),
+    ['npm run dev'],
+    'only the background process is still shown'
+  )
+  for (let i = 0; i < 60 * 30; i++) frame()
+  assert.equal(s.activity(r).running.length, 0, 'background processes are shown for a while, not forever')
+  assert.equal(r.runs.length, 0, 'finished calls are forgotten')
+})
+
+test('a call whose end never arrives stops counting once the agent moves on', () => {
+  const info = { agentKey: 'L', agentInfo: { name: 'L', ws: 'alpha › main', worktree: 'main' }, targets: [] }
+  s.apply({ id: 'lost1', t: now, op: 'exec', tool: 'Bash', agent: 'claude', detail: 'sleep 1' }, info)
+  s.apply({ id: 'lost2', t: now, op: 'exec', tool: 'Bash', agent: 'claude', detail: 'sleep 2' }, info)
+  for (let i = 0; i < 60 * 5; i++) frame()
+  assert.equal(s.activity(s.agents.get('L')).running.length, 2, 'parallel calls of one turn both run')
+  s.apply({ id: 'next', t: now, op: 'read', tool: 'Read', agent: 'claude' }, info)
+  assert.deepEqual(
+    s.activity(s.agents.get('L')).running.map((c) => c.id),
+    ['next'],
+    'the next turn ends the earlier calls'
+  )
+})
+
+test('a subagent is tethered to the agent that started it', () => {
+  s.apply(
+    { id: 'sub1', t: now, op: 'read', tool: 'Read', agent: 'claude' },
+    { agentKey: 'A/reviewer', agentInfo: { name: 'A ↳ subagent', ws: 'alpha › main', worktree: 'main', parent: 'A' }, targets: ['alpha/src/f2.ts'] }
+  )
+  assert.equal(s.agents.get('A/reviewer').parent, 'A')
+})
+
 test('drawing works in both layouts, with hover and a pinned worktree', () => {
   // A canvas context that accepts every call; measureText returns a width.
   const ctx = new Proxy(
@@ -216,6 +277,9 @@ test('drawing works in both layouts, with hover and a pinned worktree', () => {
     }
   )
   const theme = { bg: '#000', fg: '#fff', muted: '#888', edge: '#333', font: 'sans-serif', dark: true }
+  // An agent mid-way through a shell command and a background process, with a subagent.
+  s.apply({ id: 'd1', t: now, op: 'exec', tool: 'Bash', agent: 'claude', detail: 'npm test' }, { agentKey: 'A', targets: [] })
+  s.apply({ id: 'd2', t: now, op: 'exec', tool: 'Bash', agent: 'claude', detail: 'npm run dev', bg: true }, { agentKey: 'A', targets: [] })
   for (const mode of ['graph', 'tree']) {
     s.setLayoutMode(mode)
     for (let i = 0; i < 30; i++) frame()

@@ -6,6 +6,23 @@ export interface Extracted {
   /** Paths as the agent wrote them (absolute or relative), '/'-separated. */
   paths: string[]
   detail?: string
+  /** The command was started in the background (it keeps running after the call returns). */
+  background?: boolean
+}
+
+// Keys that describe a non-file tool call in a few words, most telling first: a subagent's task,
+// a fetched URL, a web search, a search pattern, a prompt.
+const DETAIL_KEYS = ['description', 'url', 'query', 'pattern', 'prompt', 'subject', 'name']
+
+/** A short description of a call from its input, for tools that aren't shell commands. */
+function describe(input: unknown): string | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
+  const o = input as Record<string, unknown>
+  for (const k of DETAIL_KEYS) {
+    const v = o[k]
+    if (typeof v === 'string' && v.trim()) return v.replace(/\s+/g, ' ').trim().slice(0, 80)
+  }
+  return undefined
 }
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -253,7 +270,9 @@ export function extract(tool: string, input: unknown, options: { windows?: boole
     }
   }
   if (!unique.length && op !== 'exec' && op !== 'search' && op !== 'other' && !detail) op = 'other'
-  return { op, paths: unique.slice(0, 24), detail }
+  detail ??= describe(input)
+  const background = typeof input === 'object' && input !== null && (input as Record<string, unknown>).run_in_background === true
+  return { op, paths: unique.slice(0, 24), detail, ...(background ? { background } : {}) }
 }
 
 /** Is `p` absolute (POSIX, Windows drive or UNC)? */

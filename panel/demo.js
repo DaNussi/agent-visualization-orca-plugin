@@ -168,7 +168,7 @@ export class DemoFeed {
     this.ctrl = null
   }
 
-  async call(a, tool, op, files, ms, signal, detail) {
+  async call(a, tool, op, files, ms, signal, detail, extra = {}) {
     if (signal.aborted) return
     const id = `demo-${++this.seq}`
     this.onStart({
@@ -182,10 +182,42 @@ export class DemoFeed {
       tool,
       op,
       files,
-      ...(detail ? { detail } : {})
+      ...(detail ? { detail } : {}),
+      ...extra
     })
     await sleep(ms, signal)
     this.onEnd({ id, t: Date.now() })
+  }
+
+  /** Now and then, things that aren't file edits: builds, web lookups, MCP calls, a subagent. */
+  async processes(a, signal, inArea) {
+    if (!a.devServer && Math.random() < 0.3) {
+      // Started in the background: the call returns at once, the process keeps running.
+      a.devServer = true
+      await this.call(a, 'Bash', 'exec', [], 300, signal, a.agent === 'codex' ? 'make watch' : 'npm run dev', { bg: true })
+    }
+    if (Math.random() < 0.25) {
+      const url = pick([
+        'https://developer.mozilla.org/docs/Web/API/fetch',
+        'https://pkg.go.dev/net/http',
+        'https://kubernetes.io/docs/concepts/',
+        'https://github.com/advisories'
+      ])
+      await this.call(a, 'WebFetch', 'other', [], rand(1200, 2600), signal, url)
+    }
+    if (Math.random() < 0.2)
+      await this.call(a, 'Bash', 'exec', [], rand(4000, 7000), signal, pick(['npm run build', 'docker build -t api .', 'terraform plan']))
+    if (Math.random() < 0.12) await this.call(a, 'mcp__github__create_pull_request', 'other', [], rand(1000, 2200), signal, a.title)
+    if (Math.random() < 0.2) {
+      // A subagent reviews the work while the agent waits on it; it shows as a small orb tethered
+      // to its parent.
+      const task = this.call(a, 'Task', 'other', [], rand(5000, 8000), signal, pick(['Review the changes', 'Find other callers', 'Check the tests']))
+      for (let i = 0; i < 4 && !signal.aborted; i++) {
+        await sleep(rand(400, 900), signal)
+        await this.call(a, pick(['Read', 'Read', 'Grep']), 'read', [pick(inArea)], rand(400, 900), signal, undefined, { subagent: 'reviewer' })
+      }
+      await task
+    }
   }
 
   async run(a, signal, delay) {
@@ -221,6 +253,7 @@ export class DemoFeed {
       if (Math.random() < 0.5) {
         await this.call(a, 'Bash', 'exec', [], rand(1500, 3000), signal, pick(['npm test', 'go test ./...', 'npx tsc --noEmit', 'git diff --stat']))
       }
+      await this.processes(a, signal, inArea)
       if (Math.random() < 0.15) {
         this.onStatus(a.id, 'waiting')
         await sleep(rand(2500, 5000), signal)

@@ -149,7 +149,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function toActivity(call: RawCall): Promise<Activity> {
-    const { op, paths, detail } = extract(call.tool, call.input, { windows: WINDOWS })
+    const { op, paths, detail, background } = extract(call.tool, call.input, { windows: WINDOWS })
     let list = await listWorkspaces()
     let home: WorkspaceInfo | null = call.workspaceId ? (list.find((w) => w.id === call.workspaceId) ?? null) : null
     if (call.workspaceId && !home) {
@@ -190,7 +190,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       op,
       files,
       src: call.src,
-      ...(detail ? { detail } : {})
+      ...(detail ? { detail } : {}),
+      ...(background ? { bg: true } : {})
     }
   }
 
