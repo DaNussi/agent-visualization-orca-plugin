@@ -36,7 +36,7 @@ arcs when several did), and the legend under the project name lists them: hover 
 highlight that worktree's files and agents, click it to keep the highlight (Esc clears it).
 Workspaces named without a project (`project › worktree`) are projects of their own.
 
-Scope the view to **All projects**, **This workspace**, or a single **Project**. **Layout: graph**
+Scope the view to **All projects**, **This workspace**, a single Orca **project** (◆, all its worktrees merged into one graph), or a single **worktree** (⑂) of a project; the menu groups each project's worktrees under it. **Layout: graph**
 is a force simulation like Obsidian's graph view: drag a file or folder to pull it around, hover
 one to highlight its links. **Layout: tree** is a tidy fixed layout, one balloon per project.
 Folders that only hold one subfolder (`src/main/java/...`) show as a single node. Scroll to zoom,

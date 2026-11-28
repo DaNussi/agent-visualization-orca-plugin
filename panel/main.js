@@ -13,10 +13,10 @@ const ctx = canvas.getContext('2d')
 const scene = new Scene()
 const state = {
   mode: 'live', // live | replay | demo
-  scope: 'all', // all | focused | project:<name>
+  scope: 'all', // all | focused | project:<name> | worktree:<project › worktree>
   focus: null, // { workspaceId, terminals: Set, name, ws, root }
   workspaces: [],
-  projects: new Set(), // project names seen, for the scope menu
+  projects: new Map(), // project name -> its worktree names seen, for the scope menu
   history: [],
   byId: new Map(), // activity id -> activity
   rev: 0, // activity.since cursor
@@ -90,9 +90,20 @@ const SEP = ' › '
 const projectOf = (ws) => (ws.includes(SEP) ? ws.slice(0, ws.indexOf(SEP)) : ws) || 'other'
 const worktreeOf = (ws) => (ws.includes(SEP) ? ws.slice(ws.indexOf(SEP) + SEP.length) : ws) || 'other'
 
+/** The project (and worktree, when one is picked) the scope menu narrows the view to, else null. */
+function scopeTarget(scope = state.scope) {
+  if (scope.startsWith('project:')) return { project: scope.slice(8) }
+  if (scope.startsWith('worktree:')) {
+    const ws = scope.slice(9)
+    return { project: projectOf(ws), worktree: worktreeOf(ws), ws }
+  }
+  return null
+}
+
 function belongs(a) {
   if (state.mode === 'demo') return true
-  if (state.scope.startsWith('project:')) return projectOf(agentWorkspace(a)) === state.scope.slice(8)
+  const target = scopeTarget()
+  if (target) return target.ws ? agentWorkspace(a) === target.ws : projectOf(agentWorkspace(a)) === target.project
   if (state.scope === 'all' || !state.focus) return true
   const f = state.focus
   if (f.workspaceId && a.workspaceId === f.workspaceId) return true
@@ -162,14 +173,15 @@ async function rebuild() {
     return updateEmpty()
   }
   demo.stop()
-  // The repository skeleton, dim, for a single workspace or the worktrees of one project
-  // (merged by relative path, so a few worktrees cost little more than one).
+  // The repository skeleton, dim, for a single workspace or worktree, or the worktrees of one
+  // project (merged by relative path, so a few worktrees cost little more than one).
+  const target = scopeTarget()
   const roots =
     state.scope === 'focused' && state.focus?.root
       ? [[state.focus.root, state.focus.ws]]
-      : state.scope.startsWith('project:')
+      : target
         ? state.workspaces
-            .filter((w) => projectOf(w.name) === state.scope.slice(8) && w.path)
+            .filter((w) => w.path && (target.ws ? w.name === target.ws : projectOf(w.name) === target.project))
             .slice(0, 4)
             .map((w) => [w.path, w.name])
         : []
@@ -485,7 +497,8 @@ function updateEmpty() {
     el.classList.add('show')
   } else if (state.mode === 'live' && !hasAny) {
     const elsewhere = state.scope !== 'all' && state.history.some((a) => a.t > Date.now() - 3600_000)
-    const where = state.scope === 'focused' ? 'this workspace' : esc(state.scope.slice(8))
+    const t = scopeTarget()
+    const where = !t ? 'this workspace' : t.ws ? `worktree ${esc(t.worktree)} of ${esc(t.project)}` : `project ${esc(t.project)}`
     el.querySelector('div').innerHTML = elsewhere
       ? `<b>No agent activity in ${where}.</b><br />Agents are working elsewhere: choose <b>All projects</b> to see them.`
       : '<b>Waiting for agents…</b><br />Agents appear here as soon as they read or edit files: Orca chats, terminal agents, and Claude Code or Codex sessions on this machine.<br /><br />Press <b>Demo</b> to see what it looks like.'
@@ -517,30 +530,50 @@ $('scope').addEventListener('change', (e) => {
 })
 try {
   const saved = localStorage.getItem('agent-swarm.scope')
-  if (saved === 'focused' || saved === 'all' || saved?.startsWith('project:')) state.scope = saved
+  if (saved === 'focused' || saved === 'all' || saved?.startsWith('project:') || saved?.startsWith('worktree:')) state.scope = saved
 } catch {}
 
-/** A project to offer in the scope menu (from workspaces and from activity). */
+/** A project and worktree to offer in the scope menu (from workspaces and from activity). */
 function noteProject(ws) {
   if (!ws) return
   const p = projectOf(ws)
-  if (state.projects.has(p)) return
-  state.projects.add(p)
+  const wts = state.projects.get(p) ?? new Set()
+  if (state.projects.has(p) && wts.has(ws)) return
+  state.projects.set(p, wts.add(ws))
   refreshScopeOptions()
 }
 
-/** All projects / This workspace, then one entry per known project. */
+/**
+ * All projects / This workspace, then a group per Orca project: the whole project (every
+ * worktree, merged into one graph), and each of its worktrees on its own. A plain folder (one
+ * workspace named like its project) has just the project entry.
+ */
 function refreshScopeOptions() {
-  const names = new Set(state.projects)
-  if (state.scope.startsWith('project:')) names.add(state.scope.slice(8))
+  const projects = new Map([...state.projects].map(([p, wts]) => [p, new Set(wts)]))
+  const target = scopeTarget()
+  if (target) {
+    const wts = projects.get(target.project) ?? new Set()
+    if (target.ws) wts.add(target.ws)
+    projects.set(target.project, wts)
+  }
+  const groups = [...projects]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([p, all]) => {
+      const wts = [...all].filter((ws) => ws.includes(SEP)).sort((a, b) => worktreeOf(a).localeCompare(worktreeOf(b)))
+      const whole = wts.length > 1 ? `all ${wts.length} worktrees` : wts.length ? '1 worktree' : 'folder'
+      const options =
+        `<option value="project:${esc(p)}">◆ ${esc(p)} · ${whole}</option>` +
+        wts.map((ws) => `<option value="worktree:${esc(ws)}">⑂ ${esc(worktreeOf(ws))} (${esc(p)})</option>`).join('')
+      return `<optgroup label="${esc(p)}">${options}</optgroup>`
+    })
   const sel = $('scope')
-  sel.innerHTML =
-    '<option value="all">All projects</option><option value="focused">This workspace</option>' +
-    [...names]
-      .sort((a, b) => a.localeCompare(b))
-      .map((p) => `<option value="project:${esc(p)}">Project: ${esc(p)}</option>`)
-      .join('')
+  setHtml(sel, '<option value="all">All projects</option><option value="focused">This workspace</option>' + groups.join(''))
   sel.value = state.scope
+  sel.title = target
+    ? target.ws
+      ? `Worktree ${target.worktree} of project ${target.project}`
+      : `Project ${target.project}, all worktrees`
+    : 'Which projects and worktrees to show'
 }
 refreshScopeOptions()
 
