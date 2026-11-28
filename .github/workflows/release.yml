@@ -58,4 +58,4 @@ jobs:
           # v1.2.3-beta.1 and the like are pre-releases.
           case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Agent Swarm $GITHUB_REF_NAME" "${flags[@]}"
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Agentscope $GITHUB_REF_NAME" "${flags[@]}"

@@ -85,6 +85,34 @@ const INFRA = [
 // Project name -> its files. Worktrees of a project share the files, by relative path.
 const PROJECTS = { 'web-app': WEB_APP, infra: INFRA }
 
+// What the worker's Kubernetes integration reports about itself (src/integrations/kubernetes.ts).
+const KUBERNETES = {
+  scheme: 'k8s',
+  label: 'Kubernetes',
+  icon: '⎈',
+  color: '#5b8def',
+  levels: ['cluster', 'namespace', 'kind', 'name'],
+  kinds: {
+    Pod: '#7dd3fc',
+    Deployment: '#60a5fa',
+    Service: '#34d399',
+    Ingress: '#2dd4bf',
+    HelmRelease: '#38bdf8',
+    HorizontalPodAutoscaler: '#a3e635',
+    ConfigMap: '#cbd5e1'
+  }
+}
+// And what its Orca integration reports (src/integrations/orca.ts).
+const ORCA = {
+  scheme: 'orca',
+  label: 'Orca',
+  icon: '◈',
+  color: '#c084fc',
+  levels: ['', 'area', 'name'],
+  kinds: { worktrees: '#2dd4bf', terminals: '#a3e635', agents: '#f9a8d4', tasks: '#fde68a', browser: '#7dd3fc', plugins: '#c4b5fd' }
+}
+const STRENGTH = ['search', 'read', 'edit', 'write', 'delete']
+
 const AGENTS = [
   {
     id: 'demo-1',
@@ -116,6 +144,7 @@ const AGENTS = [
     agent: 'codex',
     title: 'Autoscale the API pods',
     focus: ['k8s/base', 'k8s/overlays', 'monitoring'],
+    cluster: 'prod-eks',
     new: ['k8s/overlays/prod/pdb.yaml', 'monitoring/alerts-hpa.yaml']
   },
   {
@@ -124,6 +153,7 @@ const AGENTS = [
     agent: 'claude',
     title: 'Prune stale DNS records',
     focus: ['terraform/modules/dns', 'terraform', 'scripts', 'k8s/base'],
+    cluster: 'prod-eks',
     new: ['scripts/prune-dns.sh']
   }
 ]
@@ -155,6 +185,11 @@ export class DemoFeed {
 
   get agents() {
     return AGENTS
+  }
+
+  /** What the worker's integrations.list would answer. */
+  get integrations() {
+    return [KUBERNETES, ORCA]
   }
 
   start() {
@@ -221,6 +256,8 @@ export class DemoFeed {
       const op = ops.includes('write') ? 'write' : ops.includes('edit') ? 'edit' : 'read'
       await this.call(a, 'Bash', op, files, rand(1500, 2800), signal, detail, op === 'read' ? {} : { ops })
     }
+    if (a.cluster && Math.random() < 0.6) await this.kubectl(a, signal)
+    if (Math.random() < 0.3) await this.orcaCli(a, signal)
     if (Math.random() < 0.2) {
       // A subagent reviews the work while the agent waits on it; it shows as a small orb tethered
       // to its parent.
@@ -231,6 +268,51 @@ export class DemoFeed {
       }
       await task
     }
+  }
+
+  /** A kubectl or helm command, with the cluster objects (and manifests) it touches. */
+  /** An `orca …` command: the agent working Orca itself (terminals, worktrees, other agents). */
+  async orcaCli(a, signal) {
+    const worktree = a.ws.split(' › ')[1]
+    const other = pick(AGENTS.filter((b) => b !== a)).ws.split(' › ')[1]
+    const o = (area, name, op) => ({ key: `orca:Orca/${area}${name ? `/${name}` : ''}`, op })
+    const [detail, resources] = pick([
+      [`orca terminal send --terminal dev-server --text "npm run dev"`, [o('terminals', 'dev-server', 'edit')]],
+      [`orca terminal read --terminal dev-server`, [o('terminals', 'dev-server', 'read')]],
+      [`orca orchestration send --to ${other} --subject "Ready for review"`, [o('agents', other, 'write')]],
+      [`orca orchestration check`, [o('messages', '', 'search')]],
+      [`orca worktree show --worktree ${worktree}`, [o('worktrees', worktree, 'read')]],
+      [`orca orchestration task-create --title "Review ${a.title}"`, [o('tasks', `Review ${a.title}`, 'write')]],
+      [`orca goto --url http://localhost:5173`, [o('browser', 'localhost:5173', 'edit')]],
+      [`orca screenshot --format png`, [o('browser', 'active tab', 'read')]]
+    ])
+    const op = resources[0].op
+    await this.call(a, 'Bash', op, [], rand(600, 1600), signal, detail, { resources })
+  }
+
+  async kubectl(a, signal) {
+    const ns = pick(['prod', 'prod', 'staging'])
+    const r = (kind, name, op) => ({ key: `k8s:${a.cluster}/${ns}/${kind}${name ? `/${name}` : ''}`, op })
+    const pod = `api-6f9c${Math.floor(rand(1, 9))}`
+    const [detail, files, resources] = pick([
+      [`kubectl get pods -n ${ns}`, [], [r('Pod', '', 'search')]],
+      [`kubectl describe deploy/api -n ${ns}`, [], [r('Deployment', 'api', 'read')]],
+      [`kubectl logs ${pod} -n ${ns} --tail 100`, [], [r('Pod', pod, 'read')]],
+      [
+        `kubectl apply -f k8s/base/ -n ${ns}`,
+        ['k8s/base/deployment.yaml', 'k8s/base/service.yaml', 'k8s/base/ingress.yaml'],
+        [r('Deployment', 'api', 'edit'), r('Service', 'api', 'edit'), r('Ingress', 'api', 'edit')]
+      ],
+      [`kubectl apply -f k8s/overlays/prod/hpa.yaml -n ${ns}`, ['k8s/overlays/prod/hpa.yaml'], [r('HorizontalPodAutoscaler', 'api', 'edit')]],
+      [`kubectl rollout restart deploy/api -n ${ns}`, [], [r('Deployment', 'api', 'edit')]],
+      [`kubectl scale deploy/worker --replicas 4 -n ${ns}`, [], [r('Deployment', 'worker', 'edit')]],
+      [`kubectl create configmap feature-flags --from-file=flags.json -n ${ns}`, [], [r('ConfigMap', 'feature-flags', 'write')]],
+      [`helm upgrade --install redis bitnami/redis -n ${ns}`, [], [r('HelmRelease', 'redis', 'edit')]],
+      [`kubectl delete pod ${pod} -n ${ns}`, [], [r('Pod', pod, 'delete')]]
+    ])
+    // The call takes the strongest op; the manifests it applies are read.
+    const op = resources.reduce((best, t) => (STRENGTH.indexOf(t.op) > STRENGTH.indexOf(best) ? t.op : best), 'search')
+    await this.call(a, 'Bash', op, files, rand(900, 2200), signal, detail, { resources, ...(files.length ? { ops: files.map(() => 'read') } : {}) })
   }
 
   async run(a, signal, delay) {

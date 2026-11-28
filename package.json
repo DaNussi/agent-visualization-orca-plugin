@@ -2,7 +2,7 @@
   "name": "agent-visualization-orca-plugin",
   "private": true,
   "type": "module",
-  "description": "Development tooling for the Agent Swarm Orca plugin; the plugin's version lives in orca-plugin.json.",
+  "description": "Development tooling for the Agentscope Orca plugin; the plugin's version lives in orca-plugin.json.",
   "engines": {
     "node": ">=22.15"
   },

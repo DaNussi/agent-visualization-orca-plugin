@@ -39,6 +39,8 @@ function capabilityFor(method) {
   if (domain === 'storage') return 'storage:own'
   if (domain === 'settings') return 'settings:own'
   if (domain === 'secrets') return 'secrets:own'
+  // Showing or changing things in Orca's window needs workspace:write, as Orca checks it.
+  if (method === 'workspace.open' || method === 'terminal.focus') return 'workspace:write'
   if (domain === 'workspace') return 'workspace:read'
   if (method === 'agent.listSessions' || method === 'agent.resume') return 'history:read'
   if (domain === 'agent') return 'agent:read'

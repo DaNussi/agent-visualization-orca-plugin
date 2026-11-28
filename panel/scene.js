@@ -3,8 +3,8 @@
 // Pure canvas, no deps. The layouts, camera and drawing live in their own modules and are mixed
 // into Scene.prototype at the bottom of this file.
 
-import { OP_COLORS, agentColor, fileType, hash, toolKind, toolLabel, WORKTREE_COLORS } from './palette.js'
-import { BACKGROUND_MS, BEAM_FADE, DEFAULT_CALL_MS, GOLDEN, RUN_LINGER_MS, RUN_MAX_MS, SUPERSEDED_MS } from './constants.js'
+import { OP_COLORS, agentColor, fileType, hash, integrationOf, resourceType, toolKind, toolLabel, WORKTREE_COLORS } from './palette.js'
+import { BACKGROUND_MS, BEAM_FADE, DEFAULT_CALL_MS, GOLDEN, PARK_AFTER_MS, PARK_STALE_MS, RUN_LINGER_MS, RUN_MAX_MS, SUPERSEDED_MS } from './constants.js'
 import { graphMethods } from './physics.js'
 import { clusterRadius, treeMethods } from './tree-layout.js'
 import { cameraMethods } from './camera.js'
@@ -153,6 +153,12 @@ export class Scene {
     const slash = key.lastIndexOf('/')
     const parent = this.dir(slash < 0 ? '' : key.slice(0, slash))
     d = makeDir(key, slash < 0 ? key : key.slice(slash + 1), parent)
+    // An integration's island (`k8s:homelab`) is titled with its icon: "⎈ homelab".
+    const integration = slash < 0 && integrationOf(key)
+    if (integration) {
+      d.integration = integration
+      d.title = `${integration.icon} ${key.slice(integration.scheme.length + 1)}`
+    }
     parent.children.push(d)
     this.dirs.set(key, d)
     this.changed()
@@ -166,6 +172,9 @@ export class Scene {
     const slash = key.lastIndexOf('/')
     const dir = this.dir(slash < 0 ? '' : key.slice(0, slash))
     const name = slash < 0 ? key : key.slice(slash + 1)
+    // A resource (a Kubernetes object, ...) is typed by its kind instead of an extension.
+    const resource = integrationOf(key)
+    const type = resource ? resourceType(resource, key) : fileType(name)
     f = {
       key,
       name,
@@ -173,8 +182,9 @@ export class Scene {
       island: dir.island,
       wts: null, // worktrees that touched it (Set), when the project has several
       index: dir.files.length,
-      type: fileType(name).label,
-      color: fileType(name).color,
+      type: type.label,
+      color: type.color,
+      resource,
       ...sprout(dir, key, 8),
       vx: 0,
       vy: 0,
@@ -264,6 +274,10 @@ export class Scene {
       if ((op === 'search' && !/\.[A-Za-z0-9]{1,8}$/.test(key)) || !key.includes('/')) nodes.push(this.dir(key))
       else {
         const f = this.file(key)
+        // How often each kind of thing happened to it, for the pie inside its dot.
+        const kind = op === 'other' ? 'exec' : op
+        f.ops ??= {}
+        f.ops[kind] = (f.ops[kind] ?? 0) + 1
         if (op !== 'search') {
           if (!f.touches) this.touchedVersion = (this.touchedVersion ?? 0) + 1
           f.touches++
@@ -272,7 +286,7 @@ export class Scene {
           f.lastTouch = call.t
           f.lastOp = op
           f.deleted = op === 'delete'
-          if (wt) (f.wts ??= new Set()).add(wt)
+          if (wt && !f.resource) (f.wts ??= new Set()).add(wt)
         }
         nodes.push(f)
       }
@@ -280,7 +294,7 @@ export class Scene {
     })
     if (nodes.length) {
       a.island = nodes[0].island ?? a.island
-      this.addWorktree(a.island, wt)
+      if (!a.island?.integration) this.addWorktree(a.island, wt)
       if (isNew) {
         // Appear beside the first file, not somewhere central: islands can be far apart.
         const n = nodes[0]
@@ -319,11 +333,13 @@ export class Scene {
     if (a.runs.length > 12) a.runs.splice(0, a.runs.length - 12)
     nodes.forEach((n, i) => this.beams.push({ call: record, node: n, op: ops[i], seed: Math.random() }))
     // Changes throw sparks; reads send a ripple across the file, like a scan.
-    nodes.slice(0, 8).forEach((n, i) => {
-      const op = ops[i]
-      if (op === 'edit' || op === 'write' || op === 'delete') this.burst(n, OP_COLORS[op], op === 'write' ? 14 : 9)
-      else if (op === 'read') this.ripples.push({ node: n, life: 1 })
-    })
+    // (Off in the options: `effects`.)
+    if (this.effects !== false)
+      nodes.slice(0, 8).forEach((n, i) => {
+        const op = ops[i]
+        if (op === 'edit' || op === 'write' || op === 'delete') this.burst(n, OP_COLORS[op], op === 'write' ? 14 : 9)
+        else if (op === 'read') this.ripples.push({ node: n, life: 1 })
+      })
     if (this.ripples.length > 200) this.ripples.splice(0, this.ripples.length - 200)
     if (this.calls.size > 400) {
       for (const [id, c] of this.calls) {
@@ -426,19 +442,18 @@ export class Scene {
    * any visible agent is working (its orb pulses) or still moving.
    */
   stepAgents(dt) {
-    // Each agent's live targets, gathered in one pass over the beams.
-    const live = new Map()
-    for (const b of this.beams) {
-      if (this.now > this.callEnd(b.call) + BEAM_FADE) continue
-      const list = live.get(b.call.agent)
-      if (list) list.push(b.node)
-      else live.set(b.call.agent, [b.node])
-    }
+    const live = this.liveTargets()
     const agents = [...this.agents.values()]
+    const parking = this.parkingSpots(agents, live)
     let busy = false
     for (const a of agents) {
       const targets = live.get(a) ?? a.targets
-      if (targets.length) {
+      const spot = parking.get(a)
+      if (spot) {
+        // Idle: out of the way, above its project's title.
+        a.vx += (spot.x - a.x) * 5 * dt
+        a.vy += (spot.y - a.y) * 5 * dt
+      } else if (targets.length) {
         let tx = 0
         let ty = 0
         for (const t of targets) {
@@ -482,42 +497,118 @@ export class Scene {
     return busy
   }
 
+  /** Each agent's live targets (what its beams point at now), gathered in one pass over the beams. */
+  liveTargets() {
+    const live = new Map()
+    for (const b of this.beams) {
+      if (this.now > this.callEnd(b.call) + BEAM_FADE) continue
+      const list = live.get(b.call.agent)
+      if (list) list.push(b.node)
+      else live.set(b.call.agent, [b.node])
+    }
+    return live
+  }
+
+  /**
+   * Where idle agents wait: in a row above their project's title (more rows when many are idle),
+   * clear of the files that working agents fly to. An agent is idle when it is done or waiting
+   * for you, has nothing running and nothing in flight, and has been quiet for a moment; blocked
+   * agents stay where they are, since they need you. Spacing is in screen pixels, so names
+   * don't overlap at any zoom.
+   */
+  parkingSpots(agents, live) {
+    const spots = new Map()
+    const scale = this.camera?.scale || 1
+    const byIsland = new Map()
+    for (const a of agents) {
+      if (!a.island || !this.agentVisible(a)) continue
+      const quiet = this.now - a.lastActive
+      // Done or waiting for you: a call still "running" (and its beam) is one whose end never
+      // arrived, so it doesn't hold the agent at its files.
+      const settled = a.state === 'done' || a.state === 'waiting'
+      const resting = settled ? quiet > PARK_AFTER_MS : a.state !== 'blocked' && quiet > PARK_STALE_MS
+      if (!resting || (!settled && (live.has(a) || a.runs.some((c) => this.isRunning(c))))) continue
+      const list = byIsland.get(a.island)
+      if (list) list.push(a)
+      else byIsland.set(a.island, [a])
+    }
+    for (const [isl, list] of byIsland) {
+      const box = this.islandBox(isl)
+      if (!box) continue
+      list.sort((a, b) => (a.key < b.key ? -1 : 1))
+      const gap = 150 / scale
+      const perRow = Math.max(3, Math.floor((box.maxX - box.minX) / gap) + 1)
+      // Above the title and worktree legend (drawn in screen space, measured by render.js).
+      const base = box.minY - ((isl.titleSpace ?? 30) + 30) / scale
+      list.forEach((a, i) => {
+        const row = Math.floor(i / perRow)
+        const inRow = Math.min(perRow, list.length - row * perRow)
+        const col = i % perRow
+        spots.set(a, { x: (box.minX + box.maxX) / 2 + (col - (inRow - 1) / 2) * gap, y: base - row * (46 / scale) })
+      })
+    }
+    return spots
+  }
+
+  /** An island's extent in world units, from its nodes (as its title is placed). */
+  islandBox(isl) {
+    const m = isl.members
+    if (m?.length) {
+      let minX = Infinity
+      let maxX = -Infinity
+      let minY = Infinity
+      for (const n of m) {
+        if (n.x < minX) minX = n.x
+        if (n.x > maxX) maxX = n.x
+        if (n.y < minY) minY = n.y
+      }
+      return { minX, maxX, minY }
+    }
+    if (isl.x === undefined) return null
+    const r = isl.radius ?? 40
+    return { minX: isl.x - r, maxX: isl.x + r, minY: isl.y - r }
+  }
+
   agentVisible(a) {
     return this.now - a.lastActive < 5 * 60_000 || a.state === 'working' || a.state === 'blocked'
   }
 
   /** The nearest file, folder or agent under a screen point, for the tooltip and dragging. */
+  /**
+   * The node under a screen point, by the size it is drawn at: anywhere on its dot counts, plus a
+   * few pixels around it so small dots are easy to hit. Where dots overlap, the one the point is
+   * deepest inside wins. Agents come first.
+   */
   pick(sx, sy, w, h) {
     const p = this.toWorld(sx, sy, w, h)
-    const reach = 10 / this.camera.scale
+    const s = this.camera.scale
+    const px = 1 / s
+    const slack = 6 * px
+    const graph = this.layoutMode === 'graph'
     let best = null
-    let bestD = reach * reach
-    for (const a of this.agents.values()) {
-      if (!this.agentVisible(a)) continue
-      const d = (a.x - p.x) ** 2 + (a.y - p.y) ** 2
-      if (d < bestD * 2.5) {
-        best = { kind: 'agent', node: a }
-        bestD = d
+    let bestEdge = slack
+    const consider = (kind, node, r) => {
+      const edge = Math.hypot(node.x - p.x, node.y - p.y) - r
+      if (edge < bestEdge) {
+        best = { kind, node }
+        bestEdge = edge
       }
     }
+    for (const a of this.agents.values()) if (this.agentVisible(a)) consider('agent', a, this.orbRadius(a, px, s) + 4 * px)
     if (best) return best
-    for (const f of this.files.values()) {
-      const d = (f.x - p.x) ** 2 + (f.y - p.y) ** 2
-      if (d < bestD) {
-        best = { kind: 'file', node: f }
-        bestD = d
-      }
-    }
+    for (const f of this.files.values()) consider('file', f, this.fileRadius(f, px))
     for (const dir of this.dirs.values()) {
-      if (!dir.parent || (dir.pass && this.layoutMode === 'graph')) continue
-      const r = this.dirRadius(dir)
-      const d = (dir.x - p.x) ** 2 + (dir.y - p.y) ** 2
-      if (d < Math.max(bestD, r * r)) {
-        best = { kind: 'dir', node: dir }
-        bestD = d
-      }
+      if (!dir.parent || (graph && dir.pass) || (!graph && dir.depth <= 1)) continue
+      consider('dir', dir, Math.max(1.6 * px, this.dirRadius(dir)))
     }
     return best
+  }
+
+  /** A file dot's radius in world units at this zoom: bigger the more it is used, and while hot. */
+  fileRadius(f, px) {
+    const touched = f.touches > 0
+    // At least ~1.5 screen pixels, so files stay visible when zoomed far out.
+    return Math.max((touched ? 1.5 : 1) * px, (touched ? 2.6 + Math.min(3, Math.log2(1 + f.touches) * 0.8) : 1.8) + (f.heat ?? 0) * 3)
   }
 
   /** The worktree legend entry under a screen point (legends are drawn in screen space). */
@@ -530,7 +621,7 @@ export class Scene {
 
   /** Folder dot size, by how many links it has (as Obsidian sizes notes). */
   dirRadius(d) {
-    return this.layoutMode === 'graph' ? 2.4 + Math.sqrt(d.deg ?? 1) * 1.1 : 0
+    return this.layoutMode === 'graph' ? 2.4 + Math.sqrt(d.deg ?? 1) * 1.1 : 2.2
   }
 }
 

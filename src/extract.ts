@@ -11,6 +11,8 @@ export interface Extracted {
   ops?: Op[]
   /** The command was started in the background (it keeps running after the call returns). */
   background?: boolean
+  /** The full shell command, when the call ran one: integrations read it. */
+  command?: string
 }
 
 // Keys that describe a non-file tool call in a few words, most telling first: a subagent's task,
@@ -149,7 +151,24 @@ function tokenize(segment: string): string[] {
 }
 
 // How strongly an op changes a file: a path touched several ways keeps the strongest.
-const STRENGTH: Record<Op, number> = { delete: 5, write: 4, edit: 3, read: 2, search: 1, exec: 0, other: 0 }
+export const STRENGTH: Record<Op, number> = { delete: 5, write: 4, edit: 3, read: 2, search: 1, exec: 0, other: 0 }
+
+/**
+ * A command line split into its simple commands (at `&&`, `||`, `;`, `|` and newlines), each as
+ * tokens with redirects and leading `sudo` / `env` / `VAR=x` removed. Heredoc bodies are dropped.
+ */
+export function commandSegments(command: string): string[][] {
+  const body = command.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?\n\1\b/g, '')
+  const out: string[][] = []
+  for (const raw of body.split(/&&|\|\||;|\||\n/)) {
+    // `2>&1` first (its target is a stream, not a word), then `> file`, `>> file`, `< file`.
+    const tokens = tokenize(raw.replace(/\d?[<>]&\d?/g, '').replace(/\d?[<>]{1,2}\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g, ''))
+    let i = 0
+    while (i < tokens.length && /^(sudo|env|time|nohup|\w+=\S*)$/.test(tokens[i])) i++
+    if (i < tokens.length) out.push(tokens.slice(i))
+  }
+  return out
+}
 
 /** Best-effort file extraction from a shell command line, with how each path is touched. */
 export function fromCommand(command: string): { op: Op; paths: string[]; ops: Op[] } {
@@ -269,6 +288,7 @@ export function extract(tool: string, input: unknown, options: { windows?: boole
   const paths: string[] = [...out.paths]
   const pathOps = new Map<string, Op>() // per path, when a command says how each is touched
   let detail: string | undefined
+  const command = out.commands.length ? out.commands.join(' && ') : undefined
 
   for (const s of out.strings) {
     if (s.includes('*** Begin Patch') || /^\*\*\* (Update|Add|Delete) File:/m.test(s) || /^\+\+\+ /m.test(s)) {
@@ -279,8 +299,7 @@ export function extract(tool: string, input: unknown, options: { windows?: boole
       }
     }
   }
-  if (out.commands.length) {
-    const command = out.commands.join(' && ')
+  if (command) {
     detail = command.replace(/\s+/g, ' ').slice(0, 80)
     const fromCmd = fromCommand(command)
     if (op === 'exec' || op === 'other' || !paths.length) {
@@ -304,7 +323,14 @@ export function extract(tool: string, input: unknown, options: { windows?: boole
   if (!unique.length && op !== 'exec' && op !== 'search' && op !== 'other' && !detail) op = 'other'
   detail ??= describe(input)
   const background = typeof input === 'object' && input !== null && (input as Record<string, unknown>).run_in_background === true
-  return { op, paths: unique.slice(0, 24), detail, ...(mixed ? { ops: ops.slice(0, 24) } : {}), ...(background ? { background } : {}) }
+  return {
+    op,
+    paths: unique.slice(0, 24),
+    detail,
+    ...(mixed ? { ops: ops.slice(0, 24) } : {}),
+    ...(background ? { background } : {}),
+    ...(command ? { command } : {})
+  }
 }
 
 /** Is `p` absolute (POSIX, Windows drive or UNC)? */
@@ -330,4 +356,34 @@ export function resolveRoot(
   }
   if (fallbackRoot) return { root: fallbackRoot.path, ws: fallbackRoot.name, rel: p }
   return { root: '', ws: '', rel: p }
+}
+
+/**
+ * A workspace for a folder Orca doesn't list, usually a worktree that has since been removed:
+ * the folder (or the nearest of its parents) whose siblings are worktrees of one project joins
+ * that project, named "project › folder". Folders next to several projects' worktrees stay unplaced.
+ */
+export function guessWorkspace(dir: string, known: readonly { path: string; name: string }[]): { path: string; name: string } | null {
+  const SEP = ' › '
+  const parentOf = (p: string) => p.slice(0, p.lastIndexOf('/')).toLowerCase()
+  const byParent = new Map<string, { projects: Set<string>; count: number }>()
+  for (const w of known) {
+    const project = w.name.includes(SEP) ? w.name.slice(0, w.name.indexOf(SEP)) : w.name
+    const parent = parentOf(w.path)
+    const seen = byParent.get(parent) ?? { projects: new Set(), count: 0 }
+    seen.projects.add(project)
+    seen.count++
+    byParent.set(parent, seen)
+  }
+  for (let at = dir.replace(/\/+$/, ''); at.lastIndexOf('/') > 0; at = at.slice(0, at.lastIndexOf('/'))) {
+    const parent = parentOf(at)
+    const seen = byParent.get(parent)
+    if (seen?.projects.size !== 1) continue
+    const [project] = seen.projects
+    // A folder of worktrees: several of the project's, or one named after it. Not just any
+    // folder that happens to hold the project's main checkout.
+    if (seen.count < 2 && parent.slice(parent.lastIndexOf('/') + 1) !== project.toLowerCase()) continue
+    return { path: at, name: `${project}${SEP}${at.slice(at.lastIndexOf('/') + 1)}` }
+  }
+  return null
 }

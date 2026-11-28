@@ -31,6 +31,9 @@ export function parseClaudeLine(line: string, ctx: Ctx): TranscriptCall[] {
   } catch {
     return []
   }
+  // Tool calls live in assistant and user messages. Other entries (`api-request-blob`) repeat
+  // earlier calls without a cwd, so they would show up again, unplaced.
+  if (entry?.type !== 'assistant' && entry?.type !== 'user') return []
   const content = entry?.message?.content
   if (!Array.isArray(content)) return []
   const t = time(entry.timestamp)

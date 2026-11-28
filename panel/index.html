@@ -1,6 +1,7 @@
 <!doctype html>
 <html>
   <head>
+    <title>Agentscope</title>
     <meta charset="utf-8" />
     <style>
       :root {
@@ -120,6 +121,66 @@
         max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: 3;
       }
       .tip .sub { color: var(--orca-muted-foreground, #999); }
+      /* Jump to an agent's chat: a small button at the end of its row. */
+      .agent .open {
+        flex: none; margin-left: auto; padding: 0 5px; border: 1px solid transparent; border-radius: 6px; background: none;
+        color: var(--orca-muted-foreground, #999); font: inherit; font-size: 11px; line-height: 16px; cursor: pointer;
+      }
+      .agent .open:hover { color: var(--orca-foreground, #fff); border-color: var(--ac); }
+      /* The ⚙ options menu, under its button at the top right. */
+      .menu {
+        position: absolute; top: 36px; right: 8px; z-index: 9; width: 270px; max-height: calc(100% - 48px); overflow: auto;
+        padding: 4px 12px 10px; border-radius: 8px; font-size: 12px;
+        background: var(--orca-popover, #1b1b1b); color: var(--orca-popover-foreground, #eee); border: 1px solid var(--orca-border, #333);
+        box-shadow: 0 8px 28px rgb(0 0 0 / 0.35);
+      }
+      .menu[hidden] { display: none; }
+      .menu h3 { margin: 10px 0 4px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--orca-muted-foreground, #999); }
+      .menu .opt { display: flex; align-items: center; gap: 7px; padding: 3px 0; cursor: pointer; }
+      .menu .opt input { margin: 0; accent-color: var(--op-read); cursor: pointer; }
+      .menu .opt .hint { margin-left: auto; color: var(--orca-muted-foreground, #999); font-size: 11px; white-space: nowrap; }
+      .menu .sub-opt { padding-left: 18px; }
+      .menu .off { opacity: 0.45; cursor: default; }
+      .menu .empty, .menu .foot { margin: 4px 0 0; color: var(--orca-muted-foreground, #999); font-size: 11px; }
+      .menu .foot { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--orca-border, #2a2a2a); }
+      /* The visual guide: an overlay over the canvas, opened with "?" in the top bar. */
+      .guide {
+        position: absolute; inset: 0; z-index: 10; display: flex; justify-content: center; align-items: flex-start;
+        padding: 40px 12px 12px; background: color-mix(in srgb, var(--orca-background, #111) 55%, transparent);
+        --guide-fg: var(--orca-foreground, #eee); --guide-muted: var(--orca-muted-foreground, #999);
+        --guide-bg: var(--orca-background, #111); --guide-edge: color-mix(in srgb, var(--orca-foreground, #eee) 30%, transparent);
+      }
+      .guide[hidden] { display: none; }
+      .guide .sheet {
+        position: relative; width: min(640px, 100%); max-height: 100%; overflow: auto; border-radius: 10px;
+        background: var(--orca-popover, #1b1b1b); color: var(--orca-popover-foreground, #eee); border: 1px solid var(--orca-border, #333);
+        box-shadow: 0 12px 40px rgb(0 0 0 / 0.35); padding: 14px 18px 18px; font-size: 12px; line-height: 1.5;
+      }
+      .guide header { display: flex; align-items: center; gap: 8px; position: sticky; top: -14px; margin: -14px -18px 4px; padding: 12px 18px 8px; background: inherit; z-index: 1; }
+      .guide header h2 { margin: 0; font-size: 14px; flex: 1; }
+      .guide header .hint { color: var(--guide-muted); font-size: 11px; }
+      .guide .close { border: none; background: none; color: var(--guide-muted); font-size: 15px; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+      .guide .close:hover { color: var(--guide-fg); background: var(--orca-muted, #2a2a2a); }
+      .guide h3 { margin: 16px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--guide-muted); }
+      .guide .g-intro { margin: 0 0 6px; color: var(--guide-muted); }
+      .guide .g-item { display: flex; gap: 14px; align-items: center; padding: 8px 0; border-top: 1px solid var(--orca-border, #2a2a2a); }
+      .guide .g-ex { flex: none; width: 120px; height: 72px; border-radius: 8px; background: var(--guide-bg); }
+      .guide .g-ex svg { display: block; font-family: inherit; }
+      .guide h4 { margin: 0 0 2px; font-size: 12px; }
+      .guide p { margin: 0; }
+      .guide code { font-size: 11px; padding: 0 3px; border-radius: 4px; background: var(--orca-muted, #2a2a2a); }
+      .guide .g-sw { white-space: nowrap; }
+      .guide .g-sw i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 3px 0 1px; vertical-align: 0; }
+      @media (max-width: 420px) {
+        .guide .g-item { flex-direction: column; align-items: flex-start; gap: 6px; }
+      }
+      .toast {
+        position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); max-width: min(420px, calc(100% - 32px));
+        padding: 6px 10px; border-radius: 8px; font-size: 11px; line-height: 1.4; z-index: 4; pointer-events: none;
+        background: var(--orca-popover, #222); color: var(--orca-popover-foreground, #eee); border: 1px solid var(--orca-border, #333);
+        opacity: 0; transition: opacity 0.2s;
+      }
+      .toast.show { opacity: 1; }
       .types {
         position: absolute; left: 8px; bottom: 24px; right: 8px; display: flex; gap: 8px; flex-wrap: wrap;
         color: var(--orca-muted-foreground, #999); font-size: 10px; pointer-events: none;
@@ -161,7 +222,11 @@
       <button class="chip" id="following" style="display: none" title="Stop following (Esc)"><span class="swatch"></span>Following <b id="following-name"></b><span class="x">✕</span></button>
       <span class="spacer"></span>
       <button class="btn" id="fit" title="Fit the view (or double-click the canvas)">Fit</button>
+<button class="btn toggle" id="settingsBtn" title="Options: what to show" aria-haspopup="dialog" aria-expanded="false">⚙</button>
+      <button class="btn toggle" id="guideBtn" title="What everything on screen means (?)" aria-haspopup="dialog">?</button>
+      <button class="btn" id="popout" title="Open Agentscope in a window of its own" hidden>Pop out ⧉</button>
     </div>
+    <div class="menu" id="settingsMenu" role="dialog" aria-label="Options" hidden></div>
     <div class="agents" id="agents"></div>
     <div class="replay" id="replay">
       <button class="btn" id="play" title="Play / pause">❚❚</button>
@@ -185,6 +250,17 @@
       <span class="kinds" id="kinds" title="Processes an agent runs: they orbit its orb while running"></span>
     </div>
     <div class="tip" id="tip"></div>
+    <div class="toast" id="toast" role="status"></div>
+    <div class="guide" id="guide" hidden role="dialog" aria-modal="true" aria-labelledby="guide-title">
+      <div class="sheet">
+        <header>
+          <h2 id="guide-title">What you're looking at</h2>
+          <span class="hint">Esc to close</span>
+          <button class="close" id="guideClose" title="Close (Esc)" aria-label="Close">✕</button>
+        </header>
+        <div id="guideBody"></div>
+      </div>
+    </div>
     <script type="module" src="./main.js"></script>
   </body>
 </html>

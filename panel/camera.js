@@ -94,12 +94,12 @@ export const cameraMethods = {
       return
     }
     const b = this.bounds()
-    const pad = 46
+    const { top, bottom, side } = this.freeArea()
     const bw = Math.max(80, b.maxX - b.minX)
     const bh = Math.max(80, b.maxY - b.minY)
-    const scale = Math.max(0.01, Math.min(2.2, Math.min((w - pad * 2) / bw, (h - pad * 2 - 70) / bh)))
+    const scale = Math.max(0.01, Math.min(2.2, Math.min((w - side * 2) / bw, (h - top - bottom) / bh)))
     const cx = (b.minX + b.maxX) / 2
-    const cy = (b.minY + b.maxY) / 2
+    const cy = (b.minY + b.maxY) / 2 - this.centreShift(top, bottom, scale)
     // Jump when the view is far off on first load or a new scope; ease otherwise.
     if (cam.jump && Math.abs(Math.log(scale / cam.scale)) > Math.log(2.5)) {
       cam.scale = scale
@@ -131,10 +131,11 @@ export const cameraMethods = {
       minY = Math.min(minY, t.y - 12)
       maxY = Math.max(maxY, t.y + 12)
     }
+    const { top, bottom } = this.freeArea()
     const pad = 70
     const bw = Math.max(320, maxX - minX)
     const bh = Math.max(320, maxY - minY)
-    const fit = Math.min((w - pad * 2) / bw, (h - pad * 2 - 40) / bh)
+    const fit = Math.min((w - pad * 2) / bw, (h - top - bottom - 60) / bh)
     // Only re-zoom when the work area really changed size, so each tool call doesn't breathe.
     if (!cam.fitFor || cam.fitFor !== a || fit / cam.fit > 1.3 || fit / cam.fit < 0.75) {
       cam.fit = fit
@@ -142,12 +143,28 @@ export const cameraMethods = {
     }
     let scale = Math.max(0.05, Math.min(1.6, cam.fit) * cam.followZoom)
     const cx = (minX + maxX) / 2
-    const cy = (minY + maxY) / 2
+    const cy = (minY + maxY) / 2 - this.centreShift(top, bottom, scale)
     const far = Math.hypot(cx - cam.x, cy - cam.y)
     const view = Math.min(w, h) * 0.4
     if (far * scale > view) scale = Math.max(0.02, Math.min(scale, view / far))
     // Zoom reacts a little quicker than the pan, so a long flight pulls out before it travels.
     this.glide(cx, cy, scale, 0.9, dt, 0.6)
+  },
+
+  /**
+   * Screen pixels to keep clear when fitting: the agent list and toolbar above, the legends below,
+   * and room above the topmost island for its title and worktree legend (and parked agents'
+   * names), which are drawn in screen space and so aren't in the world bounds.
+   */
+  freeArea() {
+    const ins = this.viewInsets ?? { top: 40, bottom: 30 }
+    return { top: ins.top + Math.max(this.titleSpace ?? 30, 26) + 14, bottom: ins.bottom + 18, side: 40 }
+  },
+
+  /** How far to move the camera's centre so content centres in the free area, not the canvas. */
+  centreShift(top, bottom, scale) {
+    // The view is drawn 16px below the canvas centre (see render.js).
+    return ((top - bottom) / 2 - 16) / scale
   },
 
   /** Move the camera towards a view on a spring; zoom springs in log space so it feels even. */

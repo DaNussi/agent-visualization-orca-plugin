@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "agent-visualization",
-  "name": "Agent Swarm",
+  "name": "Agentscope",
   "version": "0.2.0",
   "description": "Watch every running agent fly across your file tree: a live, replayable, Gource-style view of which files each agent reads, edits and creates.",
   "author": {
@@ -17,7 +17,7 @@
     "panels": [
       {
         "id": "swarm",
-        "title": "Agent Swarm",
+        "title": "Agentscope",
         "icon": "activity",
         "entry": "panel/index.html"
       }
@@ -25,12 +25,51 @@
     "hooks": [
       { "event": "agent.tool.before" },
       { "event": "agent.tool.after" }
+    ],
+    "settings": [
+      {
+        "key": "showUntouchedFiles",
+        "type": "boolean",
+        "title": "Show untouched files",
+        "description": "Draw the rest of the repository dimly, so the files agents touch sit in context.",
+        "default": true
+      },
+      {
+        "key": "effects",
+        "type": "boolean",
+        "title": "Ripples and sparks",
+        "description": "Reads send a ripple across the file and changes throw sparks. Turn off for a calmer view.",
+        "default": true
+      },
+      {
+        "key": "orca",
+        "type": "boolean",
+        "title": "Show Orca",
+        "description": "Draw what agents do to Orca through its CLI (worktrees, terminals, messages to other agents, plugins, the browser) on an island of its own.",
+        "default": true
+      },
+      {
+        "key": "kubernetes",
+        "type": "boolean",
+        "title": "Show Kubernetes clusters",
+        "description": "Draw the cluster objects kubectl and helm commands touch, one island per cluster.",
+        "default": true
+      },
+      {
+        "key": "hiddenClusters",
+        "type": "string",
+        "title": "Hidden Kubernetes clusters",
+        "description": "Contexts not to draw, separated by commas (for example: spark, kind-dev). The options menu in the panel lists every cluster seen so far.",
+        "default": ""
+      }
     ]
   },
   "capabilities": [
     { "kind": "storage:own" },
     { "kind": "workspace:read" },
     { "kind": "agent:read" },
-    { "kind": "history:read" }
+    { "kind": "history:read" },
+    { "kind": "workspace:write" },
+    { "kind": "settings:own" }
   ]
 }

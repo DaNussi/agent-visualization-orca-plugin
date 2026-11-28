@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Agent Swarm">
-  <title>Agent Swarm</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Agentscope">
+  <title>Agentscope</title>
   <style>
     .word { font: 700 132px/1 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; letter-spacing: -4px; }
     .tag { font: 500 34px/1 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; letter-spacing: 0.5px; }
@@ -77,7 +77,14 @@
     <circle cx="372" cy="150" r="36" fill="#3fdcf5"/>
     <circle cx="372" cy="150" r="36" fill="none" stroke="#0a0d14" stroke-width="7"/>
     <circle cx="372" cy="150" r="52" fill="none" stroke="#3fdcf5" stroke-width="5" stroke-dasharray="16 12" stroke-opacity="0.85"/>
+    <!-- Scope crosshair ticks around the agent -->
+    <g stroke="#3fdcf5" stroke-width="6" stroke-linecap="round" stroke-opacity="0.9">
+      <line x1="372" y1="84" x2="372" y2="70"/>
+      <line x1="372" y1="216" x2="372" y2="230"/>
+      <line x1="306" y1="150" x2="292" y2="150"/>
+      <line x1="438" y1="150" x2="452" y2="150"/>
+    </g>
   </g>
-  <text class="word ink" x="352" y="186">Agent <tspan fill="#3fdcf5">Swarm</tspan></text>
+  <text class="word ink" x="352" y="186">Agent<tspan fill="#3fdcf5">scope</tspan></text>
   <text class="tag muted" x="358" y="248">See your AI agents work, live</text>
 </svg>

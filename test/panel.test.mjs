@@ -315,3 +315,206 @@ test('drawing works in both layouts, with hover and a pinned worktree', () => {
   }
   assert.ok(s.legendBoxes.length > 0, 'worktree legends were laid out')
 })
+
+test('the visual guide explains every element, with an example each', async () => {
+  const { guideHtml } = await import('../panel/guide.js')
+  const html = guideHtml()
+  for (const name of [
+    'Project island',
+    'Folder',
+    'File',
+    'Links',
+    'Activity pie',
+    'Worktree ring, split into arcs',
+    'Activity glow',
+    'Deleted',
+    'Beams',
+    'Read scan',
+    'Sparks',
+    'Agent orb',
+    'Running a tool',
+    'Process satellites',
+    'Subagent',
+    'Blocked',
+    'Followed'
+  ]) {
+    assert.ok(html.includes(`<h4>${name}`), `guide explains "${name}"`)
+  }
+  const items = html.split('class="g-item"').length - 1
+  assert.equal(html.split('<svg').length - 1, items, 'every item has an example')
+  // Well-formed: every opened svg is closed.
+  assert.equal(html.split('</svg>').length - 1, items)
+})
+
+test('cluster objects get an island of their own, typed by kind', async () => {
+  const { registerIntegrations } = await import('../panel/palette.js')
+  registerIntegrations([
+    { scheme: 'k8s', label: 'Kubernetes', icon: '⎈', color: '#5b8def', levels: ['cluster', 'namespace', 'kind', 'name'], kinds: { Deployment: '#60a5fa' } }
+  ])
+  const info = {
+    agentKey: 'K1',
+    agentInfo: { name: 'K1', ws: 'beta › main', worktree: 'main' },
+    targets: ['beta/infra/k8s/f1.ts', 'k8s:homelab/prod/Deployment/api', 'k8s:homelab/prod/Pod']
+  }
+  s.apply({ id: 'k8s1', t: now, op: 'edit', ops: ['read', 'edit', 'search'], tool: 'Bash', agent: 'claude', detail: 'kubectl apply -f f1.ts' }, info)
+  const api = s.files.get('k8s:homelab/prod/Deployment/api')
+  assert.equal(api.type, '⎈ Deployment')
+  assert.equal(api.color, '#60a5fa')
+  assert.equal(api.changes, 1)
+  assert.equal(api.wts, null, 'cluster objects belong to no worktree')
+  const island = api.island
+  assert.equal(island.title, '⎈ homelab')
+  assert.equal(island.worktrees.size, 0)
+  assert.notEqual(island, s.files.get('beta/infra/k8s/f1.ts').island)
+  // A listing of a whole kind is a search on its folder, not a file named "Pod".
+  assert.ok(s.dirs.has('k8s:homelab/prod/Pod'))
+  assert.ok(!s.files.has('k8s:homelab/prod/Pod'))
+  assert.deepEqual(
+    s.beams.filter((b) => b.call.id === 'k8s1').map((b) => b.op),
+    ['read', 'edit', 'search']
+  )
+  for (let i = 0; i < 120; i++) frame()
+  assert.ok(Number.isFinite(api.x) && Number.isFinite(api.y))
+})
+
+test('idle agents move out of the way, above their project; working ones stay at their files', () => {
+  s.camera.manualUntil = 0
+  call('P1', 'alpha/src/f3.ts')
+  call('P2', 'alpha/src/f4.ts')
+  call('W1', 'alpha/src/f5.ts', 'alpha › main', 60_000)
+  s.setAgentState('P1', 'done')
+  s.setAgentState('P2', 'waiting')
+  s.setAgentState('W1', 'working')
+  for (let i = 0; i < 60 * 10; i++) frame()
+  const box = s.islandBox(s.files.get('alpha/src/f3.ts').island)
+  for (const k of ['P1', 'P2']) {
+    const a = s.agents.get(k)
+    assert.ok(a.y < box.minY, `${k} parks above its project (${a.y.toFixed(0)} < ${box.minY.toFixed(0)})`)
+  }
+  const [p1, p2] = ['P1', 'P2'].map((k) => s.agents.get(k))
+  assert.ok(Math.abs(p1.x - p2.x) * s.camera.scale > 100, 'parked agents sit side by side, names apart')
+  const w1 = s.agents.get('W1')
+  const f5 = s.files.get('alpha/src/f5.ts')
+  assert.ok(Math.hypot(w1.x - f5.x, w1.y - f5.y) < 90, 'a working agent stays at its file')
+  // Back to work: it flies down again.
+  call('P1', 'alpha/src/f6.ts')
+  for (let i = 0; i < 60 * 2; i++) frame()
+  const f6 = s.files.get('alpha/src/f6.ts')
+  assert.ok(Math.hypot(p1.x - f6.x, p1.y - f6.y) < 90, 'a parked agent returns to work')
+})
+
+test('fitting keeps everything clear of the agent list, the legends and island titles', () => {
+  s.setFollow(null)
+  s.follow.auto = false
+  s.camera.manualUntil = 0
+  s.viewInsets = { top: 220, bottom: 40 }
+  for (let i = 0; i < 60 * 8; i++) frame()
+  const cam = s.camera
+  const toScreen = (x, y) => [(x - cam.x) * cam.scale + W / 2, (y - cam.y) * cam.scale + H / 2 + 16]
+  for (const isl of s.root.children) {
+    const box = s.islandBox(isl)
+    const [, top] = toScreen(box.minX, box.minY)
+    assert.ok(top - (isl.titleSpace ?? 30) >= 220 - 1, `${isl.name}'s title clears the agent list (${(top - (isl.titleSpace ?? 30)).toFixed(0)})`)
+    for (const n of isl.members) {
+      const [x, y] = toScreen(n.x, n.y)
+      assert.ok(x >= 0 && x <= W && y <= H - 40, `${n.key} stays in the free area (${x.toFixed(0)}, ${y.toFixed(0)})`)
+    }
+  }
+  delete s.viewInsets
+})
+
+test('options: clusters can be hidden one by one or all at once, and are saved', async () => {
+  const store = new Map()
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) }
+  const { Settings } = await import('../panel/settings.js')
+  const settings = new Settings(null)
+  await settings.load()
+  const heard = []
+  settings.onChange((key, value) => heard.push(`${key}=${value}`))
+  assert.ok(settings.shows('k8s:homelab/prod/Pod/api'))
+  assert.ok(settings.shows('web-app/src/a.ts'))
+  await settings.setClusterShown('homelab', false)
+  await settings.setClusterShown('kind-dev', false)
+  assert.equal(settings.get('hiddenClusters'), 'homelab, kind-dev')
+  assert.ok(!settings.shows('k8s:homelab/prod/Pod/api'))
+  assert.ok(settings.shows('k8s:spark/milkyway/Pod/x'))
+  await settings.setClusterShown('homelab', true)
+  assert.ok(settings.shows('k8s:homelab/prod/Pod/api'))
+  await settings.set('kubernetes', false)
+  assert.ok(!settings.shows('k8s:spark/milkyway/Pod/x'), 'no cluster shows with Kubernetes off')
+  assert.ok(settings.shows('web-app/src/a.ts'), 'files always show')
+  await settings.set('kubernetes', false) // unchanged: nobody is told
+  await settings.set('kubernetes', 'yes') // the wrong type is refused
+  assert.deepEqual(heard, ['hiddenClusters=homelab', 'hiddenClusters=homelab, kind-dev', 'hiddenClusters=kind-dev', 'kubernetes=false'])
+  // Saved, so a fresh panel starts with the same choices.
+  const again = new Settings(null)
+  await again.load()
+  assert.equal(again.get('kubernetes'), false)
+  assert.equal(again.get('hiddenClusters'), 'kind-dev')
+})
+
+test('with effects off, calls draw beams but no ripples or sparks', () => {
+  s.effects = false
+  const ripples = s.ripples.length
+  const sparks = s.sparks.length
+  s.apply(
+    { id: 'quiet1', t: now, op: 'edit', tool: 'Edit', agent: 'claude' },
+    { agentKey: 'Q1', agentInfo: { name: 'Q1', ws: 'gamma' }, targets: ['gamma/x/f1.ts'] }
+  )
+  s.apply(
+    { id: 'quiet2', t: now, op: 'read', tool: 'Read', agent: 'claude' },
+    { agentKey: 'Q1', agentInfo: { name: 'Q1', ws: 'gamma' }, targets: ['gamma/x/f2.ts'] }
+  )
+  assert.equal(s.ripples.length, ripples)
+  assert.equal(s.sparks.length, sparks)
+  assert.ok(s.beams.some((b) => b.call.id === 'quiet1'))
+  s.effects = true
+})
+
+test('hovering finds a node anywhere on its dot, at any zoom', () => {
+  const f = s.files.get('alpha/src/f3.ts')
+  const cam = s.camera
+  const saved = { x: cam.x, y: cam.y, scale: cam.scale }
+  for (const scale of [0.5, 4]) {
+    cam.scale = scale
+    cam.x = f.x
+    cam.y = f.y
+    const r = s.fileRadius(f, 1 / scale)
+    // A screen point at 90% of the drawn radius, to the right of the centre.
+    const sx = W / 2 + r * 0.9 * scale
+    const sy = H / 2 + 16
+    const hit = s.pick(sx, sy, W, H)
+    assert.equal(hit?.node, f, `zoom ${scale}: the edge of the dot (${(r * scale).toFixed(0)}px) counts`)
+  }
+  Object.assign(cam, saved)
+})
+
+test('in the tree view too, idle agents park above the project title, not inside the project', () => {
+  s.setLayoutMode('tree')
+  s.camera.manualUntil = 0
+  call('T1', 'beta/lib/f2.ts', 'beta › main')
+  s.setAgentState('T1', 'done')
+  for (let i = 0; i < 60 * 10; i++) frame()
+  const isl = s.files.get('beta/lib/f2.ts').island
+  const top = Math.min(...isl.members.map((n) => n.y))
+  const a = s.agents.get('T1')
+  const clearance = (top - a.y) * s.camera.scale
+  assert.ok(clearance > (isl.titleSpace ?? 30), `parked ${clearance.toFixed(0)}px above the island's top node, past its title`)
+  s.setLayoutMode('graph')
+})
+
+test('an agent waiting for you parks even if a call of its never reported an end', () => {
+  s.camera.manualUntil = 0
+  // A command whose end never arrives (no `end`), then the agent goes back to waiting.
+  s.apply(
+    { id: 'stuck', t: now, op: 'exec', tool: 'Bash', agent: 'claude', detail: 'git push' },
+    { agentKey: 'S1', agentInfo: { name: 'S1', ws: 'gamma › main', worktree: 'main' }, targets: ['gamma/x/f2.ts'] }
+  )
+  s.setAgentState('S1', 'waiting')
+  for (let i = 0; i < 60 * 10; i++) frame()
+  const a = s.agents.get('S1')
+  assert.ok(s.parkingSpots([...s.agents.values()], s.liveTargets()).has(a), 'it has a parking spot despite the open call')
+  const isl = s.files.get('gamma/x/f2.ts').island
+  const clearance = (s.islandBox(isl).minY - a.y) * s.camera.scale
+  assert.ok(clearance > (isl.titleSpace ?? 30), `parks above its project's title (${clearance.toFixed(0)}px above its top)`)
+})

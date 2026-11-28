@@ -1,9 +1,11 @@
 // Wires the scene to Orca: live tool calls from the worker, agent status, workspace focus,
 // Gource-style replay of the recorded history, and a demo feed.
 import { Scene } from './scene.js'
-import { TOOL_KINDS } from './palette.js'
+import { TOOL_KINDS, registerIntegrations, resourceLevels } from './palette.js'
 import { runLabel } from './render.js'
 import { DemoFeed } from './demo.js'
+import { setupGuide } from './guide.js'
+import { Settings, setupSettingsMenu } from './settings.js'
 
 const inOrca = typeof window.orca !== 'undefined'
 const $ = (id) => document.getElementById(id)
@@ -11,6 +13,11 @@ const canvas = $('c')
 const ctx = canvas.getContext('2d')
 
 const scene = new Scene()
+// The plugin's options (Orca's Settings and the ⚙ menu); read before anything is drawn.
+const settings = new Settings(window.orca?.settings)
+const settingsReady = settings.load().then(() => {
+  scene.effects = settings.get('effects')
+})
 const state = {
   mode: 'live', // live | replay | demo
   scope: 'all', // all | focused | project:<name> | worktree:<project › worktree>
@@ -129,13 +136,61 @@ function keysFor(a) {
     }
     keys.push(rel === '.' || rel === '' ? prefix : `${prefix}/${rel}`)
   }
+  // Things outside the repo (cluster objects): their keys already name their own island.
+  for (const r of shownResources(a)) keys.push(r.key)
   return keys
 }
 
+/** A call's resources the options let through (Kubernetes on, its cluster not hidden). */
+function shownResources(a) {
+  return a.resources?.length ? a.resources.filter((r) => settings.shows(r.key)) : []
+}
+
+/** The call as the scene takes it: one op per target, files first, then resources. */
+function withResourceOps(a) {
+  const resources = shownResources(a)
+  if (!resources.length) return a
+  return { ...a, ops: [...a.files.map((_, i) => a.ops?.[i] ?? a.op), ...resources.map((r) => r.op)] }
+}
+
+/** The Kubernetes clusters calls touched, with how many calls each: for the ⚙ menu. */
+const demoClusters = new Map()
+function clusterName(key) {
+  const slash = key.indexOf('/')
+  return key.slice(4, slash < 0 ? undefined : slash)
+}
+function noteClusters(a, counts) {
+  const names = new Set((a.resources ?? []).filter((r) => r.key.startsWith('k8s:')).map((r) => clusterName(r.key)))
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1)
+}
+function clusterCounts() {
+  if (state.mode === 'demo') return [...demoClusters]
+  const counts = new Map()
+  for (const a of state.history) noteClusters(a, counts)
+  return [...counts]
+}
+
+// Where each agent's conversation lives, for "open chat": its terminal, session and workspace.
+const chatRefs = new Map() // agent key -> { terminalId?, sessionId?, workspaceId? }
+function rememberChat(a) {
+  const ref = chatRefs.get(agentKey(a)) ?? {}
+  if (a.terminalId) ref.terminalId = a.terminalId
+  if (a.sessionId) ref.sessionId = a.sessionId
+  if (a.workspaceId) ref.workspaceId = a.workspaceId
+  chatRefs.set(agentKey(a), ref)
+}
+
 function show(a, instant = false) {
+  if (state.mode === 'demo' && !instant) noteClusters(a, demoClusters)
   if (!belongs(a)) return
+  rememberChat(a)
   const ws = agentWorkspace(a)
-  scene.apply(a, { agentKey: agentKey(a), agentInfo: { name: agentName(a), ws, worktree: worktreeOf(ws), parent: parentKey(a) }, targets: keysFor(a), instant })
+  scene.apply(withResourceOps(a), {
+    agentKey: agentKey(a),
+    agentInfo: { name: agentName(a), ws, worktree: worktreeOf(ws), parent: parentKey(a) },
+    targets: keysFor(a),
+    instant
+  })
   const st = state.meta.get(a.terminalId)?.state
   if (st) scene.setAgentState(agentKey(a), st)
 }
@@ -168,7 +223,8 @@ async function rebuild() {
   ordinals.clear()
   scene.now = Date.now()
   if (state.mode === 'demo') {
-    for (const [project, files] of demo.projects) scene.addSkeleton(files.map((f) => `${project}/${f}`))
+    registerIntegrations(demo.integrations)
+    if (settings.get('showUntouchedFiles')) for (const [project, files] of demo.projects) scene.addSkeleton(files.map((f) => `${project}/${f}`))
     demo.start()
     return updateEmpty()
   }
@@ -176,8 +232,9 @@ async function rebuild() {
   // The repository skeleton, dim, for a single workspace or worktree, or the worktrees of one
   // project (merged by relative path, so a few worktrees cost little more than one).
   const target = scopeTarget()
-  const roots =
-    state.scope === 'focused' && state.focus?.root
+  const roots = !settings.get('showUntouchedFiles')
+    ? []
+    : state.scope === 'focused' && state.focus?.root
       ? [[state.focus.root, state.focus.ws]]
       : target
         ? state.workspaces
@@ -352,6 +409,8 @@ async function pull() {
 }
 
 async function connect() {
+  // Before any history arrives, so resource islands get their titles and colours.
+  registerIntegrations((await request('integrations.list', {}))?.integrations)
   const wss = await request('workspaces.get', {})
   state.workspaces = wss?.workspaces ?? []
   for (const w of state.workspaces) noteProject(w.name)
@@ -443,6 +502,7 @@ function countTypes() {
 }
 
 function updateHud() {
+  measureInsets()
   const agents = [...scene.agents.values()].filter((a) => scene.agentVisible(a)).sort((a, b) => b.lastActive - a.lastActive)
   const width = canvas.clientWidth
   const max = canvas.clientHeight < 300 ? 2 : width < 260 ? 3 : 5
@@ -457,7 +517,9 @@ function updateHud() {
         (a) =>
           `<div class="agent${a === followed ? ' followed' : ''}" data-key="${esc(a.key)}" style="--ac:${a.color}" title="${a === followed ? 'Stop following' : 'Follow this agent'}">` +
           `<span class="swatch" style="background:${a.color}"></span><span class="name">${esc(scene.labelFor(a))}</span>` +
-          `<span class="state ${a.state}">${esc(a.state)}</span>${actCell(a)}</div>`
+          `<span class="state ${a.state}">${esc(a.state)}</span>${actCell(a)}` +
+          (canOpenChat(a) ? `<button class="open" data-open="${esc(a.key)}" title="Open this agent's chat">Open ↗</button>` : '') +
+          `</div>`
       )
       .join('')
   )
@@ -618,9 +680,110 @@ $('followActive').addEventListener('click', () => setFollowActive(!scene.follow.
 $('following').addEventListener('click', stopFollowing)
 // Rows are rebuilt a few times a second, so act on pointerdown rather than click.
 $('agents').addEventListener('pointerdown', (e) => {
+  const open = e.target.closest('.open')
+  if (open) {
+    e.stopPropagation()
+    void openChat(open.dataset.open)
+    return
+  }
   const row = e.target.closest('.agent')
   if (row) toggleFollow(row.dataset.key)
 })
+
+/** The chat of a subagent is its parent's: the same terminal or session. */
+function chatRef(key) {
+  const a = scene.agents.get(key)
+  return chatRefs.get(key) ?? (a?.parent ? chatRefs.get(a.parent) : undefined)
+}
+
+function canOpenChat(a) {
+  const ref = chatRef(a.key)
+  return inOrca && !!(ref && (ref.terminalId || ref.sessionId || ref.workspaceId))
+}
+
+let toastTimer = 0
+function toast(text) {
+  const el = $('toast')
+  el.textContent = text
+  el.classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => el.classList.remove('show'), 4500)
+}
+
+/**
+ * Bring an agent's conversation to the front in Orca: its terminal when it runs in one, else the
+ * workspace it works in (Orca's chat sessions can't be focused one by one).
+ */
+async function openChat(key) {
+  const ref = chatRef(key)
+  const a = scene.agents.get(key)
+  if (!ref || !a) return
+  try {
+    const res = await window.orca.plugin.request('agent.open', ref)
+    const name = scene.labelFor(a, 'name')
+    if (res.shown === 'terminal') toast(`Opened ${name}`)
+    else if (res.shown === 'workspace') toast(`Opened ${name}'s workspace. Its chat is in that workspace's sessions.`)
+    else if (res.reason === 'capability_denied') toast('To jump to agents, approve the "workspace:write" permission for Agentscope in Orca.')
+    else toast(`Couldn't open ${name}: ${res.reason ?? 'unknown reason'}`)
+  } catch (error) {
+    toast(`Couldn't open the chat: ${error?.code ?? error?.message ?? error}`)
+  }
+}
+setupGuide({ button: $('guideBtn'), overlay: $('guide'), body: $('guideBody'), close: $('guideClose') })
+setupSettingsMenu({ button: $('settingsBtn'), menu: $('settingsMenu'), settings, clusters: clusterCounts })
+settings.onChange((key, value) => {
+  if (key === 'effects') {
+    scene.effects = value
+    needDraw = true
+  } else void rebuild()
+})
+
+// ---------- pop out ----------
+// Orca can't pop a panel out, so the worker serves this page on 127.0.0.1 (src/popout.ts) and the
+// button opens it in the default browser, with Orca's current theme colours in the address.
+const popoutBtn = $('popout')
+if (inOrca && !window.orca.popout && window.orca.shell) {
+  popoutBtn.hidden = false
+  let popoutUrl = null
+  const fetchUrl = () =>
+    (popoutUrl ??= window.orca.plugin
+      .request('window.popout', {})
+      .then((r) => r.url)
+      .catch((error) => {
+        popoutUrl = null
+        throw error
+      }))
+  // Ask early, so the click opens the window right away while it still counts as a click.
+  for (const ev of ['pointerenter', 'focus']) popoutBtn.addEventListener(ev, () => void fetchUrl().catch(() => {}))
+  popoutBtn.addEventListener('click', async () => {
+    try {
+      const res = await window.orca.shell.openExternal(`${await fetchUrl()}#${themeHash()}`)
+      if (!res.opened && res.reason !== 'cancelled') toast("Couldn't open the window: Orca has to be visible to confirm it.")
+    } catch (error) {
+      toast(`Couldn't open a window: ${error?.code ?? error?.message ?? error}`)
+    }
+  })
+}
+
+/** Orca's theme variables, for the popped-out window, which has no Orca frame to set them. */
+function themeHash() {
+  const root = document.documentElement
+  const cs = getComputedStyle(root)
+  const vars = {}
+  for (const name of cs) if (name.startsWith('--orca-')) vars[name] = cs.getPropertyValue(name).trim()
+  const mode = root.classList.contains('dark') ? 'dark' : root.classList.contains('light') ? 'light' : ''
+  return 'theme=' + encodeURIComponent(JSON.stringify({ mode, vars }))
+}
+
+if (window.orca?.popout) {
+  try {
+    const { mode, vars } = JSON.parse(decodeURIComponent(new URLSearchParams(location.hash.slice(1)).get('theme') ?? ''))
+    for (const [name, value] of Object.entries(vars)) if (name.startsWith('--orca-')) document.documentElement.style.setProperty(name, value)
+    if (mode) document.documentElement.classList.add(mode)
+  } catch {}
+  history.replaceState(null, '', location.pathname)
+}
+
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return
   scene.wtPin = null
@@ -779,7 +942,15 @@ canvas.addEventListener(
   },
   { passive: false }
 )
-canvas.addEventListener('dblclick', fitAll)
+// Double-click an agent to open its chat; anywhere else fits the view.
+canvas.addEventListener('dblclick', (e) => {
+  const rect = canvas.getBoundingClientRect()
+  const hit = scene.pick(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height)
+  if (hit?.kind !== 'agent') return fitAll()
+  // The two clicks toggled following off again: keep following the agent being opened.
+  setFollow(hit.node.key)
+  void openChat(hit.node.key)
+})
 
 function hover(e) {
   const rect = canvas.getBoundingClientRect()
@@ -806,11 +977,21 @@ function hover(e) {
     const f = hit.node
     const wts = f.wts ? `<br /><span class="sub">worktree${f.wts.size > 1 ? 's' : ''}: ${esc([...f.wts].join(', '))}</span>` : ''
     const how = [f.reads ? `read ${f.reads}×` : '', f.changes ? `changed ${f.changes}×` : '', f.deleted ? 'deleted' : ''].filter(Boolean).join(' · ')
-    tip.innerHTML = `${esc(f.key)}<br /><span class="sub">${esc(f.type)} · ${f.touches ? `${how || `${f.touches} touch${f.touches > 1 ? 'es' : ''}`} · last ${esc(f.lastOp)} ${ago(f.lastTouch)}` : 'not touched'}</span>${wts}`
+    // A resource reads as "⎈ Deployment api", with where it lives underneath.
+    const levels = f.resource && resourceLevels(f.resource, f.key)
+    const head = levels
+      ? `${esc(f.type)} ${esc(f.name)}<br /><span class="sub">${esc(
+          levels
+            .slice(0, -2)
+            .map(([level, value]) => `${level} ${value}`)
+            .join(' · ')
+        )}</span>`
+      : esc(f.key)
+    tip.innerHTML = `${head}<br /><span class="sub">${esc(f.type)} · ${f.touches ? `${how || `${f.touches} touch${f.touches > 1 ? 'es' : ''}`} · last ${esc(f.lastOp)} ${ago(f.lastTouch)}` : 'not touched'}</span>${wts}`
   } else {
     const a = hit.node
     const ws = a.ws ? `<br /><span class="sub">workspace: ${esc(a.ws)}</span>` : ''
-    const act = scene.following === a ? 'click to stop following' : 'click to follow'
+    const act = (scene.following === a ? 'click to stop following' : 'click to follow') + (canOpenChat(a) ? ', double-click to open its chat' : '')
     const { running } = scene.activity(a)
     const runs = running.map((c) => `<br /><span class="sub run" style="--c:${c.kind?.color ?? 'currentColor'}">${esc(runLabel(c, scene.now))}</span>`).join('')
     tip.innerHTML = `${esc(scene.labelFor(a, 'name'))} <span class="sub">(${esc(a.kind)}${a.parent ? ', subagent' : ''})</span>${ws}<br /><span class="sub">${esc(a.state)} · ${running.length ? `running ${running.length}` : esc(a.action || 'idle')} · ${act}</span>${runs}`
@@ -866,6 +1047,21 @@ for (const type of ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'keydown
 
 let width = 0
 let height = 0
+/** What covers the canvas, for the camera's fit: the toolbar and agent list above, the legends below. */
+function measureInsets() {
+  const box = canvas.getBoundingClientRect()
+  const below = (id) => Math.max(0, $(id)?.getBoundingClientRect().bottom - box.top || 0)
+  const above = (sel) => {
+    const el = document.querySelector(sel)
+    const r = el?.getBoundingClientRect()
+    return r && r.height ? Math.max(0, box.bottom - r.top) : 0
+  }
+  // A long agent list may cover a third of the view at most; below that the view stays usable.
+  const top = Math.min(Math.max(below('agents'), document.querySelector('.bar')?.getBoundingClientRect().bottom - box.top || 0), box.height * 0.33)
+  const bottom = Math.min(Math.max(above('.legend'), above('#types'), above('#stats')), box.height * 0.2)
+  scene.viewInsets = { top, bottom }
+}
+
 function resize() {
   needDraw = true
   const dpr = window.devicePixelRatio || 1
@@ -910,11 +1106,12 @@ if (inOrca) {
     theme = readTheme()
     needDraw = true
   })
-  connect()
+  settingsReady
+    .then(connect)
     .catch((error) => console.error('[agent-swarm] connect failed', error))
     .finally(() => void rebuild())
 } else {
   // Opened as a plain page (no Orca): show the demo.
-  setMode('demo')
+  void settingsReady.then(() => setMode('demo'))
 }
 requestAnimationFrame(frame)

@@ -2,13 +2,17 @@
 // sources: Orca's agent.tool.before / .after hooks (agents in Orca terminals) and the agents' own
 // transcripts on disk (Orca chat sessions and anything else; see transcripts.ts). It only observes:
 // hook handlers record synchronously and return nothing, so no agent ever waits on this plugin.
+import type { JsonValue } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
-import type { Activity, ActivityEnd, SessionInfo, WorkspaceInfo } from './protocol'
-import { extract, normalizePath, resolveRoot } from './extract'
+import type { Activity, ActivityEnd, Op, OpenResult, SessionInfo, WorkspaceInfo } from './protocol'
+import { extract, guessWorkspace, normalizePath, resolveRoot, STRENGTH } from './extract'
+import { findResources, integrationInfo, type Env } from './integrations'
 import { TranscriptTailer } from './transcripts'
+import { createPopout, type Address } from './popout'
 
 const HISTORY_KEY = 'history.v1'
+const POPOUT_KEY = 'popout.v1'
 const HISTORY_MAX = 12_000
 const SAVED_MAX = 2500
 const PAGE = 1500
@@ -36,16 +40,19 @@ type RawCall = {
 }
 
 /** Where transcripts are read from; tests point it elsewhere or turn it off. */
-export const config: { transcripts: boolean; gitignore: boolean; roots?: { claude: string[]; codex: string } } = {
+export const config: { transcripts: boolean; gitignore: boolean; roots?: { claude: string[]; codex: string }; env?: Env } = {
   transcripts: true,
   gitignore: true
 }
 
 let stopTimer: (() => void) | null = null
+let stopPopout: (() => void) | null = null
 
 export function deactivate(): void {
   stopTimer?.()
   stopTimer = null
+  stopPopout?.()
+  stopPopout = null
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -124,7 +131,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       const res = await orca.host.call('agent.listSessions', { limit: 200 })
       const next = new Map<string, SessionInfo>()
-      for (const s of res.sessions) next.set(s.sessionId, { title: s.title, running: s.running })
+      for (const s of res.sessions) next.set(s.sessionId, { title: s.title, running: s.running, ...(s.workspaceId ? { workspaceId: s.workspaceId } : {}) })
       sessions = next
     } catch (error) {
       orca.log(`agent.listSessions unavailable: ${String((error as { code?: string })?.code ?? error)}`)
@@ -149,7 +156,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function toActivity(call: RawCall): Promise<Activity> {
-    const { op, paths, ops, detail, background } = extract(call.tool, call.input, { windows: WINDOWS })
+    const { op, paths, ops, detail, background, command } = extract(call.tool, call.input, { windows: WINDOWS })
     let list = await listWorkspaces()
     let home: WorkspaceInfo | null = call.workspaceId ? (list.find((w) => w.id === call.workspaceId) ?? null) : null
     if (call.workspaceId && !home) {
@@ -160,22 +167,47 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!home && call.cwd) {
       const cwd = normalizePath(call.cwd, WINDOWS)
       const r = resolveRoot(cwd, list, null)
-      home = r.root ? (list.find((w) => w.path === r.root) ?? null) : { id: '', name: cwd.split('/').pop() || cwd, path: cwd }
+      if (r.root) home = list.find((w) => w.path === r.root) ?? null
+      else {
+        // A folder Orca doesn't list (a removed worktree, say) joins the project it sits next to.
+        const guess = guessWorkspace(cwd, list)
+        home = { id: '', name: guess?.name ?? (cwd.split('/').pop() || cwd), path: guess?.path ?? cwd }
+      }
     }
     let root = home?.path ?? ''
     let ws = home?.name ?? ''
+    // Integrations: what a command touched outside the repo (cluster objects), and the files it
+    // read on the way (manifests), each with its own op.
+    const cwd = call.cwd || root ? normalizePath(call.cwd || root, WINDOWS) : ''
+    const found = command
+      ? await findResources({ tool: call.tool, input: call.input, command, cwd }, config.env ?? (await localEnv()), (id, e) =>
+          orca.log(`integration ${id} failed: ${String(e)}`)
+        )
+      : { resources: [], files: [] }
+    const all = [...paths.map((p, i) => ({ key: p, op: ops?.[i] ?? op })), ...found.files]
     const files: string[] = []
-    for (const p of paths) {
+    const pathOps: Op[] = []
+    for (const { key: p, op: how } of all) {
       const r = resolveRoot(p, list, home)
       if (!root && r.root) {
         root = r.root
         ws = r.ws
       }
       // Keep files relative to the call's own root; anything elsewhere stays absolute.
-      if (r.root === root) files.push(r.rel)
-      else if (root && p.toLowerCase().startsWith(root.toLowerCase() + '/')) files.push(p.slice(root.length + 1))
-      else files.push(r.root ? `${r.root}/${r.rel}` : r.rel)
+      let file: string
+      if (r.root === root) file = r.rel
+      else if (root && p.toLowerCase().startsWith(root.toLowerCase() + '/')) file = p.slice(root.length + 1)
+      else file = r.root ? `${r.root}/${r.rel}` : r.rel
+      // The same file named twice (relative by the command, absolute by an integration): keep the stronger op.
+      const at = files.indexOf(file)
+      if (at < 0) {
+        files.push(file)
+        pathOps.push(how)
+      } else if (STRENGTH[how] > STRENGTH[pathOps[at]]) pathOps[at] = how
     }
+    // The call as a whole takes the strongest way it touched anything: `kubectl apply -f` reads a
+    // manifest but edits the cluster.
+    const callOp = [...pathOps, ...found.resources.map((r) => r.op)].reduce<Op>((best, o) => (STRENGTH[o] > STRENGTH[best] ? o : best), op)
     return {
       id: call.callId ?? `${call.t}-${++seq}`,
       t: call.t,
@@ -187,9 +219,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       root,
       ws,
       tool: call.tool,
-      op,
+      op: callOp,
       files,
-      ...(ops ? { ops } : {}),
+      ...(pathOps.some((o) => o !== callOp) ? { ops: pathOps } : {}),
+      ...(found.resources.length ? { resources: found.resources } : {}),
       src: call.src,
       ...(detail ? { detail } : {}),
       ...(background ? { bg: true } : {})
@@ -368,7 +401,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     return out
   }
 
-  orca.panels.handle('activity.history', async ({ limit }) => {
+  // Every panel request is also served to the popout window, so both answer the same way.
+  const served = new Map<string, (input: any) => unknown>()
+  const handle = ((name: string, handler: (input: any) => unknown) => {
+    served.set(name, handler)
+    return orca.panels.handle(name as never, handler as never)
+  }) as typeof orca.panels.handle
+
+  handle('activity.history', async ({ limit }) => {
     await loadHistory()
     await scanTranscripts()
     const n = Math.max(1, Math.min(limit ?? 500, PAGE))
@@ -376,7 +416,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { events, now: Date.now(), rev, sessions: await sessionsFor(events) }
   })
 
-  orca.panels.handle('activity.since', async ({ rev: since }) => {
+  handle('activity.since', async ({ rev: since }) => {
     await loadHistory()
     await scanTranscripts()
     // Answers are capped at 1 MiB: hand out at most PAGE calls, oldest change first, and a
@@ -388,7 +428,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { events, now: Date.now(), rev: more ? (events[events.length - 1].rev ?? rev) : rev, more, sessions: await sessionsFor(recent) }
   })
 
-  orca.panels.handle('activity.clear', async () => {
+  handle('activity.clear', async () => {
     await loadHistory()
     history = []
     byId.clear()
@@ -397,9 +437,92 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
-  orca.panels.handle('workspaces.get', async () => ({ workspaces: await listWorkspaces(true) }))
+  handle('integrations.list', async () => ({ integrations: integrationInfo() }))
 
-  orca.panels.handle('tree.get', async ({ root }) => listTree(root))
+  // The plugin's options, for the pop-out window, which has no Orca frame to read them from.
+  const SETTING_KEYS = new Set(['showUntouchedFiles', 'effects', 'kubernetes', 'hiddenClusters', 'orca'])
+  handle('settings.read', async () => {
+    const values: Record<string, JsonValue> = {}
+    for (const key of SETTING_KEYS) values[key] = (await orca.settings.get(key)) ?? null
+    return { values }
+  })
+  handle('settings.write', async ({ key, value }) => {
+    if (!SETTING_KEYS.has(key)) throw Object.assign(new Error(`no setting ${key}`), { code: 'not_permitted' })
+    await orca.settings.set(key, value)
+    return { ok: true as const }
+  })
+
+  handle('workspaces.get', async () => ({ workspaces: await listWorkspaces(true) }))
+
+  handle('tree.get', async ({ root }) => listTree(root))
+
+  handle('agent.open', async ({ terminalId, sessionId, workspaceId }) => openAgent(terminalId, sessionId, workspaceId))
+
+  // The window has no Orca frame, so the host calls the panel makes itself are made from here.
+  const HOST_CALLS = new Set(['agents.list', 'workspace.readContext'])
+  const popout = createPopout(
+    panelDir(),
+    served,
+    async (method, params) => {
+      if (!HOST_CALLS.has(method)) throw Object.assign(new Error(`host call ${method} is not served`), { code: 'not_permitted' })
+      return orca.host.call(method as 'agents.list', (params ?? {}) as never)
+    },
+    {
+      load: async () => (await orca.storage.get(POPOUT_KEY)) as Address | null,
+      save: async (address) => void (await orca.storage.set(POPOUT_KEY, address))
+    }
+  )
+  stopPopout = () => popout.close()
+  void popout.resume()
+  orca.panels.handle('window.popout', async () => ({ url: await popout.url() }))
+
+  /**
+   * Show an agent's conversation. Terminal agents get their pane focused. A session known only by
+   * id is looked up among the agents Orca lists (the session's own workspace first) to find its
+   * terminal. Orca chat sessions have no terminal and no API to open their chat, so their workspace
+   * is shown instead.
+   */
+  async function openAgent(terminalId?: string, sessionId?: string, workspaceId?: string): Promise<OpenResult> {
+    const why = (error: unknown) => String((error as { code?: string })?.code ?? error)
+    const session = sessionId ? (await listSessions()).get(sessionId) : undefined
+    const home = workspaceId || session?.workspaceId
+    if (!terminalId && sessionId) {
+      const places = [...new Set([home, ...(await listWorkspaces()).map((w) => w.id)].filter((id): id is string => !!id))]
+      for (const id of places) {
+        try {
+          const { agents } = await orca.host.call('agents.list', { workspaceId: id })
+          const hit = agents.find((a) => a.sessionId === sessionId && a.terminalId)
+          if (hit?.terminalId) {
+            terminalId = hit.terminalId
+            break
+          }
+        } catch {
+          // A workspace that went away, or one on a host that can't be asked: try the next.
+        }
+      }
+    }
+    let reason = ''
+    if (terminalId) {
+      try {
+        const { focused } = await orca.host.call('terminal.focus', { terminalId })
+        if (focused) return { shown: 'terminal' }
+        reason = 'Orca did not move to the terminal'
+      } catch (error) {
+        reason = why(error)
+        orca.log(`terminal.focus failed: ${reason}`)
+      }
+    }
+    if (home) {
+      try {
+        await orca.host.call('workspace.open', { workspaceId: home })
+        return { shown: 'workspace', ...(reason ? { reason } : {}) }
+      } catch (error) {
+        reason = why(error)
+        orca.log(`workspace.open failed: ${reason}`)
+      }
+    }
+    return { shown: 'none', reason: reason || 'no terminal or workspace is known for this agent' }
+  }
 }
 
 /** A path git can be asked about: relative, inside the workspace, no `..`. */
@@ -486,4 +609,42 @@ async function listTree(root: string): Promise<{ files: string[]; truncated: boo
   } catch (error) {
     return { files: [], truncated: false, error: String(error) }
   }
+}
+
+/** panel/, next to this file's folder. */
+function panelDir(): string {
+  const url = new URL('../panel/', import.meta.url)
+  return decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, '$1')
+}
+
+/** Local file access for integrations: small text files and folder listings, nothing else. */
+let envPromise: Promise<Env> | null = null
+function localEnv(): Promise<Env> {
+  envPromise ??= (async () => {
+    const fs: any = await import('node:fs')
+    const os: any = await import('node:os')
+    const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+    return {
+      home: String(os.homedir()).replace(/\\/g, '/'),
+      env: proc?.env ?? {},
+      async readText(path: string) {
+        try {
+          const st = await fs.promises.stat(path)
+          if (!st.isFile() || st.size > 256 * 1024) return null
+          return String(await fs.promises.readFile(path, 'utf8'))
+        } catch {
+          return null
+        }
+      },
+      async list(dir: string) {
+        try {
+          const entries = await fs.promises.readdir(dir, { withFileTypes: true })
+          return entries.slice(0, 500).map((e: any) => (e.isDirectory() ? `${e.name}/` : String(e.name)))
+        } catch {
+          return null
+        }
+      }
+    }
+  })()
+  return envPromise
 }

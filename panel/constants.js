@@ -12,3 +12,8 @@ export const SUPERSEDED_MS = 2000
 export const BACKGROUND_MS = 30_000
 // A finished call's label lingers this long, so quick calls can still be read.
 export const RUN_LINGER_MS = 1500
+
+/** An agent that is done or waiting for you moves out of the way after this long without a call. */
+export const PARK_AFTER_MS = 4000
+/** One still marked working, but without a call for this long, moves out of the way too. */
+export const PARK_STALE_MS = 120_000

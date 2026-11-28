@@ -1,6 +1,6 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
-import { extract, fromCommand, normalizePath, resolveRoot } from './extract'
+import { extract, fromCommand, guessWorkspace, normalizePath, resolveRoot } from './extract'
 import { parseClaudeLine, parseCodexLine } from './transcripts'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -162,6 +162,9 @@ test('parses Claude Code and Codex transcript lines', () => {
   assert.equal(end.phase, 'end')
   assert.equal(end.t - start.t, 2000)
   assert.deepEqual(parseClaudeLine('{"type":"user","message":{"content":"plain text"}}', ctx), [])
+  // Request blobs repeat earlier calls without a cwd; they are not new calls.
+  const blob = { type: 'api-request-blob', sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Edit', input: {} }] } }
+  assert.deepEqual(parseClaudeLine(JSON.stringify(blob), ctx), [])
 
   const cctx = { sessionId: 'rollout', agent: 'codex' as const }
   parseCodexLine(JSON.stringify({ type: 'session_meta', payload: { id: 'c1', cwd: '/home/me/repo' } }), cctx)
@@ -243,7 +246,7 @@ test('reads agent transcripts from disk', async () => {
   assert.equal(read.end, now - 3500)
   assert.deepEqual(bash.files, ['README.md'])
   assert.equal(bash.end, undefined)
-  assert.deepEqual(first.sessions['sess-1'], { title: 'Fix the bug', running: true }, worker.logs.join('; '))
+  assert.deepEqual(first.sessions['sess-1'], { title: 'Fix the bug', running: true, workspaceId: 'w9' }, worker.logs.join('; '))
 
   // A line appended later arrives through activity.since.
   fs.appendFileSync(
@@ -296,4 +299,148 @@ test('drops gitignored paths', async () => {
   )
   await worker.deactivate()
   fs.rmSync(repo, { recursive: true, force: true })
+})
+
+test('opens an agent: focuses its terminal, finds it by session, else shows the workspace', async () => {
+  main.config.transcripts = false
+  const ws = { workspaces: [{ id: 'w1', kind: 'worktree', name: 'repo', path: 'C:/repo', branch: 'main', hostId: 'local' }], truncated: false }
+  const host = mockHost({
+    capabilities: ['storage:own', 'workspace:read', 'agent:read', 'history:read', 'workspace:write'],
+    results: {
+      'workspace.list': ws,
+      'agent.listSessions': {
+        sessions: [
+          {
+            sessionId: 'chat-1',
+            agent: 'claude',
+            title: 'Chat',
+            workspaceId: 'w1',
+            hostId: 'local',
+            branch: 'main',
+            createdAt: 1,
+            updatedAt: 2,
+            messageCount: 3,
+            totalTokens: 4,
+            running: true
+          }
+        ],
+        truncated: false
+      },
+      'agents.list': { agents: [{ terminalId: 't-9', title: 'claude', agent: 'claude', state: 'working', stateStartedAt: 1, sessionId: 'term-session' }] },
+      'terminal.focus': { focused: true },
+      'workspace.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host, hooks: HOOKS })
+  // A terminal agent: straight to its pane.
+  assert.deepEqual(await worker.request('agent.open', { terminalId: 't-1' }), { shown: 'terminal' })
+  assert.deepEqual(host.callsOf('terminal.focus').at(-1), { terminalId: 't-1' })
+  // Known only by session, but Orca lists a terminal running it.
+  assert.deepEqual(await worker.request('agent.open', { sessionId: 'term-session' }), { shown: 'terminal' })
+  assert.deepEqual(host.callsOf('terminal.focus').at(-1), { terminalId: 't-9' })
+  // An Orca chat session: no terminal, so its workspace (from the session history) is shown.
+  assert.deepEqual(await worker.request('agent.open', { sessionId: 'chat-1' }), { shown: 'workspace' })
+  assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'w1' })
+  await worker.deactivate()
+
+  // Without workspace:write, the panel learns why.
+  const denied = await mountWorker(main, {
+    host: mockHost({ capabilities: ['storage:own', 'workspace:read', 'agent:read'], results: { 'workspace.list': ws } }),
+    hooks: HOOKS
+  })
+  assert.deepEqual(await denied.request('agent.open', { terminalId: 't-1', workspaceId: 'w1' }), { shown: 'none', reason: 'capability_denied' })
+  await denied.deactivate()
+})
+
+test('integrations add the cluster objects a command touched', async () => {
+  main.config.transcripts = false
+  main.config.gitignore = false
+  main.config.env = {
+    home: '/home/me',
+    env: {},
+    readText: async (p: string) =>
+      p === '/home/me/.kube/config'
+        ? 'contexts:\n- context:\n    namespace: shop\n  name: homelab\ncurrent-context: homelab\n'
+        : p === 'C:/repo/k8s/app.yaml'
+          ? 'kind: Deployment\nmetadata:\n  name: api\n'
+          : null,
+    list: async () => null
+  }
+  const host = mockHost({
+    capabilities: ['storage:own', 'workspace:read', 'agent:read'],
+    results: {
+      'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'repo', path: 'C:\\repo', branch: 'main', hostId: 'local' }], truncated: false }
+    }
+  })
+  const worker = await mountWorker(main, { host, hooks: HOOKS })
+  await worker.hooks.fire('agent.tool.before', {
+    agent: 'claude',
+    workspaceId: 'w1',
+    terminalId: 't1',
+    tool: 'Bash',
+    input: { command: 'kubectl apply -f k8s/app.yaml && kubectl get pods' },
+    callId: 'k1'
+  })
+  await wait(400)
+  const [a] = (await worker.request('activity.history', {})).events
+  // The manifest is named once, though both the shell parser and the integration found it.
+  assert.deepEqual(a.files, ['k8s/app.yaml'])
+  assert.deepEqual(a.ops, ['read'])
+  assert.equal(a.op, 'edit')
+  assert.deepEqual(a.resources, [
+    { key: 'k8s:homelab/shop/Deployment/api', op: 'edit' },
+    { key: 'k8s:homelab/shop/Pod', op: 'search' }
+  ])
+  assert.deepEqual(
+    (await worker.request('integrations.list')).integrations.map((i) => i.scheme),
+    ['k8s', 'orca']
+  )
+  main.config.env = undefined
+  main.config.gitignore = true
+  await worker.deactivate()
+})
+
+test('a removed worktree joins the project whose worktrees sit next to it', () => {
+  const known = [
+    { path: 'C:/Users/me/Documents/GitHub/homelab', name: 'homelab › main' },
+    { path: 'C:/Users/me/orca/workspaces/homelab/phase2-metrics', name: 'homelab › phase2-metrics' },
+    { path: 'C:/Users/me/orca/workspaces/homelab/crs-drift', name: 'homelab › crs-drift' },
+    { path: 'C:/Users/me/orca/workspaces/TheExpansionist/feature-observability', name: 'TheExpansionist › feature-observability' },
+    { path: 'C:/Users/me/orca/mcp-openproject', name: 'mcp-openproject › main' },
+    { path: 'C:/Users/me/orca/TheExpansionist', name: 'TheExpansionist › master' }
+  ]
+  assert.deepEqual(guessWorkspace('C:/Users/me/orca/workspaces/homelab/grafana-dashboards', known), {
+    path: 'C:/Users/me/orca/workspaces/homelab/grafana-dashboards',
+    name: 'homelab › grafana-dashboards'
+  })
+  // From a subfolder too, and into a folder named after the project with one worktree in it.
+  assert.equal(guessWorkspace('C:/Users/me/orca/workspaces/homelab/traefik-metrics/k8s/apps', known)?.name, 'homelab › traefik-metrics')
+  assert.equal(guessWorkspace('C:/Users/me/orca/workspaces/TheExpansionist/old-branch', known)?.name, 'TheExpansionist › old-branch')
+  // Next to several projects, or next to a project's only checkout: no guess.
+  assert.equal(guessWorkspace('C:/Users/me/orca/scratch', known), null)
+  assert.equal(guessWorkspace('C:/Users/me/Documents/GitHub/other-repo', known), null)
+})
+
+test('contexts of one cluster share its island', async () => {
+  const { shortContext } = await import('./integrations/kubernetes/kubernetes')
+  assert.equal(shortContext('milkyway-admin@milkyway'), 'milkyway')
+  assert.equal(shortContext('milkyway'), 'milkyway')
+  assert.equal(shortContext('arn:aws:eks:eu-west-1:123456789012:cluster/prod'), 'prod')
+  assert.equal(shortContext('gke_project_zone_name'), 'gke_project_zone_name')
+})
+
+test('serves the options to the pop-out window, and only the declared ones', async () => {
+  main.config.transcripts = false
+  const host = mockHost({
+    capabilities: ['storage:own', 'settings:own', 'workspace:read', 'agent:read'],
+    settings: { kubernetes: true },
+    results: { 'workspace.list': { workspaces: [], truncated: false } }
+  })
+  const worker = await mountWorker(main, { host, hooks: HOOKS })
+  await worker.request('settings.write', { key: 'hiddenClusters', value: 'spark' })
+  const { values } = await worker.request('settings.read')
+  assert.equal(values.hiddenClusters, 'spark')
+  assert.equal(values.kubernetes, true)
+  await assert.rejects(worker.request('settings.write', { key: 'somethingElse', value: true }))
+  await worker.deactivate()
 })

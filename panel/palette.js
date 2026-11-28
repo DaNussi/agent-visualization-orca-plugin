@@ -94,3 +94,33 @@ export function toolLabel(tool) {
   const m = /^mcp__([^_].*?)__(.+)$/.exec(String(tool))
   return m ? `${m[1]} · ${m[2]}` : String(tool)
 }
+
+// Integrations (Kubernetes, ...): how the things they report look. The worker sends this as plain
+// data (`integrations.list`); resource keys start with the integration's scheme, e.g.
+// `k8s:homelab/prod/Deployment/api`.
+const INTEGRATIONS = new Map()
+
+export function registerIntegrations(list) {
+  for (const i of list ?? []) if (i && typeof i.scheme === 'string') INTEGRATIONS.set(i.scheme, i)
+}
+
+/** The integration a scene key belongs to, or null for a file. */
+export function integrationOf(key) {
+  const colon = key.indexOf(':')
+  const slash = key.indexOf('/')
+  if (colon <= 0 || (slash >= 0 && slash < colon)) return null
+  return INTEGRATIONS.get(key.slice(0, colon)) ?? null
+}
+
+/** A resource's kind (the level above its name), labelled and coloured like a file type. */
+export function resourceType(integration, key) {
+  const parts = key.split('/')
+  const kind = parts[parts.length - 2] ?? 'other'
+  return { label: `${integration.icon} ${kind}`, color: integration.kinds?.[kind] ?? `hsl(${hash(kind) % 360} 45% 66%)` }
+}
+
+/** A resource's levels for people: [['cluster', 'homelab'], ['namespace', 'prod'], ...]. */
+export function resourceLevels(integration, key) {
+  const parts = key.slice(integration.scheme.length + 1).split('/')
+  return parts.map((value, i) => [integration.levels?.[i] ?? '', value])
+}

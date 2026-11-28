@@ -3,6 +3,34 @@
 import { OP_COLORS } from './palette.js'
 import { BEAM_FADE } from './constants.js'
 
+/** The kinds of call in the pie inside a file dot, in order clockwise from the top. */
+export const PIE_KINDS = ['read', 'search', 'exec', 'edit', 'write']
+/** The pie's radius, as a share of the dot's. */
+export const PIE_SIZE = 0.5
+/** How far out (a share of the pie's radius) it stays solid before fading into the dot. */
+export const PIE_SOLID = 0.6
+
+/** `#rrggbb` with an alpha, for gradients. */
+export function hexAlpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16)
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`
+}
+
+/** The pie's wedges for a file's op counts: `{ kind, from, to }` in canvas angles. */
+export function pieSlices(ops) {
+  const total = PIE_KINDS.reduce((n, k) => n + (ops[k] ?? 0), 0)
+  const out = []
+  let at = -Math.PI / 2
+  for (const kind of PIE_KINDS) {
+    const n = ops[kind] ?? 0
+    if (!n) continue
+    const span = (n / total) * Math.PI * 2
+    out.push({ kind, from: at, to: at + span })
+    at += span
+  }
+  return out
+}
+
 /** Scene methods for drawing (mixed into Scene.prototype). */
 export const renderMethods = {
   draw(ctx, w, h, theme) {
@@ -69,10 +97,11 @@ export const renderMethods = {
       ctx.globalAlpha = 1
     }
 
-    // Folder dots (graph view).
-    if (graph) {
+    // Folder dots: sized by their links in the graph view, small and even in the tree view.
+    {
       for (const d of this.dirs.values()) {
-        if (!d.parent || d.pass) continue
+        if (!d.parent || (graph && d.pass)) continue
+        if (!graph && d.depth <= 1) continue // a project's centre: its title says what it is
         const r = Math.max(1.6 * px, this.dirRadius(d))
         ctx.globalAlpha = dim(d) * (d === this.hover?.node ? 1 : 0.85)
         ctx.fillStyle = d.heat > 0.05 || d === this.hover?.node ? theme.fg : theme.muted
@@ -87,7 +116,7 @@ export const renderMethods = {
     // they are drawn in one path per colour and opacity instead of one call each.
     const glow = theme.dark
     const plainAlpha = graph ? (theme.dark ? 0.55 : 0.6) : theme.dark ? 0.3 : 0.4
-    const plainR = Math.max(px, 1.8)
+    const plainR = this.fileRadius({ touches: 0, heat: 0 }, px)
     const batches = new Map() // `${color}|${alpha}` -> files
     for (const f of this.files.values()) {
       if (f.touches || f.heat > 0 || f.deleted || f === this.hover?.node) continue
@@ -111,8 +140,7 @@ export const renderMethods = {
     for (const f of this.files.values()) {
       if (!(f.touches || f.heat > 0 || f.deleted || f === this.hover?.node)) continue
       const touched = f.touches > 0
-      // At least ~1.5 screen pixels, so files stay visible when zoomed far out.
-      const r = Math.max((touched ? 1.5 : 1) * px, (touched ? 2.6 + Math.min(3, Math.log2(1 + f.touches) * 0.8) : 1.8) + f.heat * 3)
+      const r = this.fileRadius(f, px)
       ctx.globalAlpha = (f.deleted ? 0.25 : touched ? 1 : graph ? (theme.dark ? 0.55 : 0.6) : theme.dark ? 0.3 : 0.4) * dim(f)
       if (f === this.hover?.node) ctx.globalAlpha = 1
       if (f.heat > 0.05) {
@@ -128,16 +156,30 @@ export const renderMethods = {
       ctx.beginPath()
       ctx.arc(f.x, f.y, r, 0, Math.PI * 2)
       ctx.fill()
-      // Changed files (edited or written, not only read) keep a bright core, like git's "M".
-      if (f.changes && !f.deleted && r > 1.6 * px) {
-        ctx.fillStyle = theme.fg
-        ctx.beginPath()
-        ctx.arc(f.x, f.y, r * 0.38, 0, Math.PI * 2)
-        ctx.fill()
-      }
       // Which worktrees touched it: a ring, split into one arc per worktree, once the project
       // has more than one.
       const mine = ringColors(f)
+      // What happened to it: a small pie in the middle of the dot, a wedge per kind of call sized
+      // by how often it happened, clockwise from the top in a fixed order. Solid in the middle, it
+      // fades out at its edge into the file's type colour. Too small to see far out.
+      if (f.ops && !f.deleted && r > 2.6 * px) {
+        const slices = pieSlices(f.ops)
+        if (slices.length) {
+          ctx.globalAlpha = dim(f)
+          const pr = r * PIE_SIZE
+          for (const sl of slices) {
+            const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, pr)
+            g.addColorStop(0, OP_COLORS[sl.kind])
+            g.addColorStop(PIE_SOLID, OP_COLORS[sl.kind])
+            g.addColorStop(1, hexAlpha(OP_COLORS[sl.kind], 0))
+            ctx.fillStyle = g
+            ctx.beginPath()
+            if (slices.length > 1) ctx.moveTo(f.x, f.y)
+            ctx.arc(f.x, f.y, pr, sl.from, sl.to)
+            ctx.fill()
+          }
+        }
+      }
       if (mine) {
         const gap = mine.length > 1 ? 0.5 : 0
         const span = (Math.PI * 2) / mine.length
@@ -423,7 +465,12 @@ export const renderMethods = {
    * swatch per worktree (the colour of its rings). Their boxes are kept for pickLegend.
    */
   drawIslandTitles(ctx, toScreen, theme, clip, wt) {
+    const MAX_ROWS = 4
+    // Titles and legends of islands at the edge of the view slide in to stay readable.
+    const viewW = ctx.canvas?.clientWidth || Infinity
+    const onScreen = (x, w) => (x + w > viewW - 8 ? Math.max(8, viewW - 8 - w) : x < 8 ? Math.min(8, viewW - 8 - w) : x)
     this.legendBoxes = []
+    let titleSpace = 0
     for (const isl of this.root.children) {
       const m = isl.members
       if (!m?.length) continue
@@ -440,33 +487,72 @@ export const renderMethods = {
       const cx = (x0 + x1) / 2
       // A lone worktree named like its project (a plain folder) needs no legend.
       const wts = [...isl.worktrees].filter(([name]) => isl.worktrees.size > 1 || name !== isl.name)
-      const titleY = top - (wts.length ? 30 : 14)
+      // The worktree legend, wrapped into centred rows about as wide as the island, with the
+      // title above it. Past MAX_ROWS rows the rest are summed up as "+N more".
+      ctx.font = `10px ${theme.font}`
+      const maxW = Math.min(440, Math.max(260, x1 - x0))
+      const rows = []
+      let row = []
+      let rowW = 0
+      for (const [name, color] of wts) {
+        const label = clip(name, 22)
+        const it = { name, color, label, w: 10 + ctx.measureText(label).width }
+        if (row.length && rowW + 10 + it.w > maxW) {
+          rows.push(row)
+          row = []
+          rowW = 0
+        }
+        rowW += (row.length ? 10 : 0) + it.w
+        row.push(it)
+      }
+      if (row.length) rows.push(row)
+      if (rows.length > MAX_ROWS) {
+        const shown = rows.slice(0, MAX_ROWS)
+        const hidden = rows.slice(MAX_ROWS).reduce((n, r) => n + r.length, 0)
+        const label = `+${hidden} more`
+        shown[MAX_ROWS - 1].push({ label, w: ctx.measureText(label).width, more: true })
+        rows.length = 0
+        rows.push(...shown)
+      }
+      const titleY = top - (rows.length ? 16 + rows.length * 14 : 14)
+      isl.titleSpace = top - titleY + 12
+      titleSpace = Math.max(titleSpace, isl.titleSpace)
       ctx.globalAlpha = wt && wt.island !== isl ? 0.35 : 0.95
       ctx.font = `600 12px ${theme.font}`
-      const title = clip(isl.name, 32)
-      outlineText(ctx, title, cx - ctx.measureText(title).width / 2, titleY, theme.fg, theme.bg)
-      if (!wts.length) continue
+      const title = clip(isl.title ?? isl.name, 32)
+      outlineText(
+        ctx,
+        title,
+        onScreen(cx - ctx.measureText(title).width / 2, ctx.measureText(title).width),
+        titleY,
+        isl.integration?.color ?? theme.fg,
+        theme.bg
+      )
       ctx.font = `10px ${theme.font}`
-      const items = wts.map(([name, color]) => {
-        const label = clip(name, 22)
-        return { name, color, label, w: 10 + ctx.measureText(label).width }
+      rows.forEach((items, r) => {
+        const total = items.reduce((sum, it) => sum + it.w, 0) + (items.length - 1) * 10
+        let x = onScreen(cx - total / 2, total)
+        const y = top - 13 - (rows.length - 1 - r) * 14
+        for (const it of items) {
+          if (it.more) {
+            ctx.globalAlpha = wt ? 0.4 : 0.8
+            outlineText(ctx, it.label, x, y, theme.muted, theme.bg)
+            continue
+          }
+          const on = wt && wt.island === isl && wt.name === it.name
+          ctx.globalAlpha = wt && !on ? 0.4 : 1
+          ctx.fillStyle = it.color
+          ctx.beginPath()
+          ctx.arc(x + 3.5, y, 3.5, 0, Math.PI * 2)
+          ctx.fill()
+          outlineText(ctx, it.label, x + 10, y, on ? theme.fg : theme.muted, theme.bg)
+          if (this.wtPin?.island === isl && this.wtPin.name === it.name) ctx.fillRect(x + 10, y + 7, it.w - 10, 1)
+          this.legendBoxes.push({ x: x - 3, y: y - 7, w: it.w + 6, h: 14, island: isl, name: it.name })
+          x += it.w + 10
+        }
       })
-      const total = items.reduce((sum, it) => sum + it.w, 0) + (items.length - 1) * 10
-      let x = cx - total / 2
-      const y = top - 13
-      for (const it of items) {
-        const on = wt && wt.island === isl && wt.name === it.name
-        ctx.globalAlpha = wt && !on ? 0.4 : 1
-        ctx.fillStyle = it.color
-        ctx.beginPath()
-        ctx.arc(x + 3.5, y, 3.5, 0, Math.PI * 2)
-        ctx.fill()
-        outlineText(ctx, it.label, x + 10, y, on ? theme.fg : theme.muted, theme.bg)
-        if (this.wtPin?.island === isl && this.wtPin.name === it.name) ctx.fillRect(x + 10, y + 7, it.w - 10, 1)
-        this.legendBoxes.push({ x: x - 3, y: y - 8, w: it.w + 6, h: 16, island: isl, name: it.name })
-        x += it.w + 10
-      }
     }
+    this.titleSpace = titleSpace
     ctx.globalAlpha = 1
   }
 }
