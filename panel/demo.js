@@ -208,6 +208,19 @@ export class DemoFeed {
     if (Math.random() < 0.2)
       await this.call(a, 'Bash', 'exec', [], rand(4000, 7000), signal, pick(['npm run build', 'docker build -t api .', 'terraform plan']))
     if (Math.random() < 0.12) await this.call(a, 'mcp__github__create_pull_request', 'other', [], rand(1000, 2200), signal, a.title)
+    if (Math.random() < 0.35 && inArea.length > 1) {
+      // Shell commands that read some files and change others: their beams start at the command.
+      const src = pick(inArea)
+      const dst = pick(inArea.filter((f) => f !== src))
+      const name = (f) => f.split('/').pop()
+      const [detail, files, ops] = pick([
+        [`grep -n TODO ${name(src)} ${name(dst)}`, [src, dst], ['read', 'read']],
+        [`sed -i 's/oldName/newName/' ${name(dst)}`, [dst], ['edit']],
+        [`cat ${name(src)} | sort > ${name(dst)}`, [dst, src], ['write', 'read']]
+      ])
+      const op = ops.includes('write') ? 'write' : ops.includes('edit') ? 'edit' : 'read'
+      await this.call(a, 'Bash', op, files, rand(1500, 2800), signal, detail, op === 'read' ? {} : { ops })
+    }
     if (Math.random() < 0.2) {
       // A subagent reviews the work while the agent waits on it; it shows as a small orb tethered
       // to its parent.

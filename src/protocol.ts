@@ -27,6 +27,8 @@ export interface Activity {
   op: Op
   /** Paths relative to `root` ('/'-separated); absolute when outside every workspace. */
   files: string[]
+  /** Per file, how it is touched, when files differ (a command that reads one and writes another). */
+  ops?: Op[]
   /** Short human text: the start of a shell command, a URL, a subagent's task. */
   detail?: string
   /** Started in the background: the process keeps running after the call returns. */

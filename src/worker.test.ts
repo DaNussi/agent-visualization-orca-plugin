@@ -19,6 +19,26 @@ test('classifies Claude Code tools', () => {
   assert.equal(extract('NotebookEdit', { notebook_path: '/r/n.ipynb' }).paths[0], '/r/n.ipynb')
 })
 
+test('tells which files a command reads and which it changes', () => {
+  const ops = (cmd: string) => {
+    const r = fromCommand(cmd)
+    return Object.fromEntries(r.paths.map((p, i) => [p, r.ops[i]]))
+  }
+  assert.deepEqual(ops('cat src/a.ts src/b.ts > out/all.ts'), { 'out/all.ts': 'write', 'src/a.ts': 'read', 'src/b.ts': 'read' })
+  assert.deepEqual(ops('echo done >> log/build.log'), { 'log/build.log': 'edit' })
+  assert.deepEqual(ops("sed -i 's/foo/bar/' src/config.ts"), { 'src/config.ts': 'edit' })
+  assert.deepEqual(ops("perl -pi -e 's/a/b/' lib/x.pm"), { 'lib/x.pm': 'edit' })
+  assert.deepEqual(ops('cp templates/base.yaml k8s/app.yaml'), { 'k8s/app.yaml': 'write', 'templates/base.yaml': 'read' })
+  assert.deepEqual(ops('mv old/name.ts new/name.ts'), { 'new/name.ts': 'write', 'old/name.ts': 'delete' })
+  assert.deepEqual(ops('wc -l < data/rows.csv'), { 'data/rows.csv': 'read' })
+  assert.equal(fromCommand('cat src/a.ts > out/all.ts').op, 'write', 'the call as a whole takes its strongest op')
+  // extract() passes per-file ops only when they differ.
+  const mixed = extract('Bash', { command: 'cat src/a.ts | tee out/copy.ts' })
+  assert.deepEqual(mixed.paths, ['out/copy.ts', 'src/a.ts'])
+  assert.deepEqual(mixed.ops, ['write', 'read'])
+  assert.equal(extract('Bash', { command: 'cat src/a.ts' }).ops, undefined)
+})
+
 test('describes tools that run something rather than touch files', () => {
   assert.equal(extract('WebFetch', { url: 'https://example.com/docs', prompt: 'summarize' }).detail, 'https://example.com/docs')
   assert.equal(extract('WebSearch', { query: 'orca plugin api' }).detail, 'orca plugin api')
@@ -36,14 +56,14 @@ test('reads Codex apply_patch bodies', () => {
 })
 
 test('guesses files from shell commands', () => {
-  assert.deepEqual(fromCommand('cat src/a.ts | head -20'), { op: 'read', paths: ['src/a.ts'] })
-  assert.deepEqual(fromCommand('rm -rf dist/old.js'), { op: 'delete', paths: ['dist/old.js'] })
-  assert.deepEqual(fromCommand('echo hi > notes.txt'), { op: 'write', paths: ['notes.txt'] })
+  assert.deepEqual(fromCommand('cat src/a.ts | head -20'), { op: 'read', paths: ['src/a.ts'], ops: ['read'] })
+  assert.deepEqual(fromCommand('rm -rf dist/old.js'), { op: 'delete', paths: ['dist/old.js'], ops: ['delete'] })
+  assert.deepEqual(fromCommand('echo hi > notes.txt'), { op: 'write', paths: ['notes.txt'], ops: ['write'] })
   assert.equal(fromCommand('npm test').op, 'exec')
   // Patterns are not files.
-  assert.deepEqual(fromCommand('grep -rn "SecurityEndpoint.SUBJECT" src/main/App.java'), { op: 'read', paths: ['src/main/App.java'] })
-  assert.deepEqual(fromCommand("rg '^libs/system-security/src/main' -g '*.java' backend"), { op: 'read', paths: ['backend'] })
-  assert.deepEqual(fromCommand('grep -e foo.bar notes.md'), { op: 'read', paths: ['notes.md'] })
+  assert.deepEqual(fromCommand('grep -rn "SecurityEndpoint.SUBJECT" src/main/App.java').paths, ['src/main/App.java'])
+  assert.deepEqual(fromCommand("rg '^libs/system-security/src/main' -g '*.java' backend").paths, ['backend'])
+  assert.deepEqual(fromCommand('grep -e foo.bar notes.md').paths, ['notes.md'])
   assert.deepEqual(fromCommand('git diff -- a.ts').paths, [])
   const bash = extract('Bash', { command: "sed -n 1,40p 'src/main.ts'", description: 'x' })
   assert.deepEqual(bash.paths, ['src/main.ts'])

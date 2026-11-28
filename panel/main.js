@@ -805,7 +805,8 @@ function hover(e) {
   } else if (hit.kind === 'file') {
     const f = hit.node
     const wts = f.wts ? `<br /><span class="sub">worktree${f.wts.size > 1 ? 's' : ''}: ${esc([...f.wts].join(', '))}</span>` : ''
-    tip.innerHTML = `${esc(f.key)}<br /><span class="sub">${esc(f.type)} · ${f.touches ? `${f.touches} touch${f.touches > 1 ? 'es' : ''} · last ${esc(f.lastOp)} ${ago(f.lastTouch)}` : 'not touched'}</span>${wts}`
+    const how = [f.reads ? `read ${f.reads}×` : '', f.changes ? `changed ${f.changes}×` : '', f.deleted ? 'deleted' : ''].filter(Boolean).join(' · ')
+    tip.innerHTML = `${esc(f.key)}<br /><span class="sub">${esc(f.type)} · ${f.touches ? `${how || `${f.touches} touch${f.touches > 1 ? 'es' : ''}`} · last ${esc(f.lastOp)} ${ago(f.lastTouch)}` : 'not touched'}</span>${wts}`
   } else {
     const a = hit.node
     const ws = a.ws ? `<br /><span class="sub">workspace: ${esc(a.ws)}</span>` : ''

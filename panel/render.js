@@ -128,6 +128,13 @@ export const renderMethods = {
       ctx.beginPath()
       ctx.arc(f.x, f.y, r, 0, Math.PI * 2)
       ctx.fill()
+      // Changed files (edited or written, not only read) keep a bright core, like git's "M".
+      if (f.changes && !f.deleted && r > 1.6 * px) {
+        ctx.fillStyle = theme.fg
+        ctx.beginPath()
+        ctx.arc(f.x, f.y, r * 0.38, 0, Math.PI * 2)
+        ctx.fill()
+      }
       // Which worktrees touched it: a ring, split into one arc per worktree, once the project
       // has more than one.
       const mine = ringColors(f)
@@ -146,16 +153,19 @@ export const renderMethods = {
     }
     ctx.globalAlpha = 1
 
-    // Beams.
+    // Beams. A command's beams start at its satellite, so "this command reads those files" reads
+    // at a glance; other tools' beams start at the agent.
+    const sats = this.satellites(px, s)
     if (glow) ctx.globalCompositeOperation = 'lighter'
     for (const b of this.beams) {
       const c = b.call
       const end = this.callEnd(c)
       const fade = this.now > end ? 1 - (this.now - end) / BEAM_FADE : 1
       if (fade <= 0) continue
-      const a = c.agent
+      const a = sats.get(c) ?? c.satPos ?? c.agent
       const n = b.node
-      const color = OP_COLORS[c.op] || OP_COLORS.other
+      const op = b.op ?? c.op
+      const color = OP_COLORS[op] || OP_COLORS.other
       ctx.strokeStyle = color
       ctx.globalAlpha = 0.55 * fade
       ctx.lineWidth = 1.6 * px
@@ -164,7 +174,7 @@ export const renderMethods = {
       ctx.lineTo(n.x, n.y)
       ctx.stroke()
       // Packets run toward the agent for reads, toward the file for changes.
-      const inbound = c.op === 'read' || c.op === 'search'
+      const inbound = op === 'read' || op === 'search'
       ctx.fillStyle = color
       ctx.globalAlpha = 0.95 * fade
       for (let i = 0; i < 3; i++) {
@@ -179,6 +189,20 @@ export const renderMethods = {
       ctx.globalAlpha = Math.max(0, sp.life) * 0.9
       ctx.fillStyle = sp.color
       ctx.fillRect(sp.x - px, sp.y - px, 2.2 * px, 2.2 * px)
+    }
+    // Reads: a ring sweeping out from the file, twice, like a scan.
+    ctx.strokeStyle = OP_COLORS.read
+    ctx.lineWidth = 1.4 * px
+    for (const rp of this.ripples) {
+      const n = rp.node
+      for (const k of [0, 0.35]) {
+        const p = 1 - rp.life - k
+        if (p <= 0 || p >= 1) continue
+        ctx.globalAlpha = (1 - p) * 0.7
+        ctx.beginPath()
+        ctx.arc(n.x, n.y, 3 + p * 16 * Math.max(px, 0.6), 0, Math.PI * 2)
+        ctx.stroke()
+      }
     }
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
@@ -216,7 +240,7 @@ export const renderMethods = {
         }
       }
       ctx.globalAlpha = (idle ? 0.55 : 1) * fade
-      const r = (a.parent ? 5.5 : 8) * px * Math.min(1.4, Math.max(0.85, s))
+      const r = this.orbRadius(a, px, s)
       const pulse = a.state === 'working' ? 1 + 0.25 * Math.sin(performance.now() / 220) : 1
       if (glow || !idle) {
         const g = ctx.createRadialGradient(a.x, a.y, r * 0.3, a.x, a.y, r * 3 * pulse)
@@ -243,7 +267,7 @@ export const renderMethods = {
         ctx.stroke()
         ctx.setLineDash([])
       }
-      this.drawRunning(ctx, a, r, px, theme, fade)
+      this.drawRunning(ctx, a, r, px, theme, fade, sats)
       if (a === this.following) {
         // The followed agent: a slowly turning dashed ring in its colour.
         ctx.globalAlpha = 1
@@ -330,7 +354,7 @@ export const renderMethods = {
    * the newest one), and a satellite per running process (shell, web, subagent, MCP) orbiting it.
    * Background processes orbit further out on a dashed ring.
    */
-  drawRunning(ctx, a, r, px, theme, fade) {
+  drawRunning(ctx, a, r, px, theme, fade, sats) {
     const { running } = this.activity(a)
     if (!running.length) return
     const t = performance.now() / 1000
@@ -341,10 +365,10 @@ export const renderMethods = {
     ctx.beginPath()
     ctx.arc(a.x, a.y, r + 4.5 * px, t * 5, t * 5 + Math.PI * 0.7)
     ctx.stroke()
-    const procs = running.filter((c) => c.kind)
-    procs.forEach((c, i) => {
-      const orbit = r + (c.bg ? 21 : 14) * px
-      const ang = t * (c.bg ? 0.9 : 1.8) + (i * Math.PI * 2) / procs.length
+    for (const c of running) {
+      const p = sats.get(c)
+      if (!p) continue
+      const orbit = p.orbit
       if (c.bg) {
         ctx.globalAlpha = 0.35 * fade
         ctx.strokeStyle = c.kind.color
@@ -358,13 +382,40 @@ export const renderMethods = {
       ctx.globalAlpha = fade
       ctx.fillStyle = c.kind.color
       ctx.beginPath()
-      ctx.arc(a.x + Math.cos(ang) * orbit, a.y + Math.sin(ang) * orbit, 3.2 * px, 0, Math.PI * 2)
+      ctx.arc(p.x, p.y, 3.2 * px, 0, Math.PI * 2)
       ctx.fill()
       ctx.strokeStyle = theme.bg
       ctx.lineWidth = 1.2 * px
       ctx.stroke()
-    })
+    }
     ctx.globalAlpha = 1
+  },
+
+  /** An agent's orb radius in world units at this zoom (subagents are smaller). */
+  orbRadius(a, px, s) {
+    return (a.parent ? 5.5 : 8) * px * Math.min(1.4, Math.max(0.85, s))
+  },
+
+  /**
+   * Where each running process orbits its agent: call -> { x, y, orbit }. Shared by the beams
+   * (a command's beams start at its satellite) and the satellites themselves.
+   */
+  satellites(px, s) {
+    const out = new Map()
+    const t = performance.now() / 1000
+    for (const a of this.agents.values()) {
+      if (!a.runs.length || !this.agentVisible(a)) continue
+      const procs = this.activity(a).running.filter((c) => c.kind)
+      const r = this.orbRadius(a, px, s)
+      procs.forEach((c, i) => {
+        const orbit = r + (c.bg ? 21 : 14) * px
+        const ang = t * (c.bg ? 0.9 : 1.8) + (i * Math.PI * 2) / procs.length
+        const pos = { x: a.x + Math.cos(ang) * orbit, y: a.y + Math.sin(ang) * orbit, orbit }
+        out.set(c, pos)
+        c.satPos = pos // where its beams fade out from once the command has finished
+      })
+    }
+    return out
   },
 
   /**

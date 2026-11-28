@@ -60,6 +60,14 @@ for 30 seconds, since the plugin can't see when they finish. Subagents are small
 tether to the agent that started them. A call whose end never arrives stops counting as soon as
 its agent moves on to its next turn.
 
+**Reads and writes.** A read sends a blue ripple out from the file; edits, writes and deletes throw
+off sparks. Files that have been changed keep a bright core, so they stand out from files that were
+only read; the file tooltip counts both (`read 3× · changed 1×`). Shell commands are parsed per
+file: in `cat a.ts | sort > b.ts` the agent reads `a.ts` (blue beam) and writes `b.ts` (green
+beam), `>>` appends count as edits, `< file` as reads, and `sed -i` / `perl -pi` as edits. Beams
+from a command start at its satellite rather than the orb, so you can see which command touched
+which files.
+
 ## How it works
 
 The worker (`src/worker.ts`) gathers tool calls from two sources and merges them by call id:

@@ -67,6 +67,7 @@ export class Scene {
     this.agents = new Map()
     this.beams = []
     this.sparks = []
+    this.ripples = []
     this.calls = new Map()
     this.now = Date.now()
     this.agentCount = 0
@@ -256,22 +257,27 @@ export class Scene {
     const a = this.agent(agentKey, { kind: call.agent, ...agentInfo })
     const wt = agentInfo.worktree
     const nodes = []
-    for (const key of targets) {
+    const ops = [] // per node: how it is touched (a command can read one file and write another)
+    targets.forEach((key, i) => {
+      const op = call.ops?.[i] ?? call.op
       // A bare project key is the project itself (a folder), never a file at the root.
-      if ((call.op === 'search' && !/\.[A-Za-z0-9]{1,8}$/.test(key)) || !key.includes('/')) nodes.push(this.dir(key))
+      if ((op === 'search' && !/\.[A-Za-z0-9]{1,8}$/.test(key)) || !key.includes('/')) nodes.push(this.dir(key))
       else {
         const f = this.file(key)
-        if (call.op !== 'search') {
+        if (op !== 'search') {
           if (!f.touches) this.touchedVersion = (this.touchedVersion ?? 0) + 1
           f.touches++
+          if (op === 'read') f.reads = (f.reads ?? 0) + 1
+          if (op === 'edit' || op === 'write') f.changes = (f.changes ?? 0) + 1
           f.lastTouch = call.t
-          f.lastOp = call.op
-          f.deleted = call.op === 'delete'
+          f.lastOp = op
+          f.deleted = op === 'delete'
           if (wt) (f.wts ??= new Set()).add(wt)
         }
         nodes.push(f)
       }
-    }
+      ops.push(op)
+    })
     if (nodes.length) {
       a.island = nodes[0].island ?? a.island
       this.addWorktree(a.island, wt)
@@ -311,10 +317,14 @@ export class Scene {
     this.calls.set(call.id, record)
     a.runs.push(record)
     if (a.runs.length > 12) a.runs.splice(0, a.runs.length - 12)
-    for (const n of nodes) this.beams.push({ call: record, node: n, seed: Math.random() })
-    if (call.op === 'edit' || call.op === 'write' || call.op === 'delete') {
-      for (const n of nodes.slice(0, 6)) this.burst(n, OP_COLORS[call.op], call.op === 'write' ? 14 : 9)
-    }
+    nodes.forEach((n, i) => this.beams.push({ call: record, node: n, op: ops[i], seed: Math.random() }))
+    // Changes throw sparks; reads send a ripple across the file, like a scan.
+    nodes.slice(0, 8).forEach((n, i) => {
+      const op = ops[i]
+      if (op === 'edit' || op === 'write' || op === 'delete') this.burst(n, OP_COLORS[op], op === 'write' ? 14 : 9)
+      else if (op === 'read') this.ripples.push({ node: n, life: 1 })
+    })
+    if (this.ripples.length > 200) this.ripples.splice(0, this.ripples.length - 200)
     if (this.calls.size > 400) {
       for (const [id, c] of this.calls) {
         if (c.end !== undefined && c.end < this.now - BEAM_FADE * 2) this.calls.delete(id)
@@ -387,8 +397,10 @@ export class Scene {
       s.life -= dt * 1.4
     }
     if (this.sparks.length) this.sparks = this.sparks.filter((s) => s.life > 0)
+    for (const r of this.ripples) r.life -= dt * 1.3
+    if (this.ripples.length) this.ripples = this.ripples.filter((r) => r.life > 0)
     if (this.beams.length) this.beams = this.beams.filter((b) => this.now <= this.callEnd(b.call) + BEAM_FADE && this.now >= b.call.start - 50)
-    this.busy = moving || hot || flying || this.beams.length > 0 || this.sparks.length > 0
+    this.busy = moving || hot || flying || this.beams.length > 0 || this.sparks.length > 0 || this.ripples.length > 0
   }
 
   /** Let touched files and folders cool down; true while any is still glowing. */

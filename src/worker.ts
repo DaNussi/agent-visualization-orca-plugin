@@ -149,7 +149,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function toActivity(call: RawCall): Promise<Activity> {
-    const { op, paths, detail, background } = extract(call.tool, call.input, { windows: WINDOWS })
+    const { op, paths, ops, detail, background } = extract(call.tool, call.input, { windows: WINDOWS })
     let list = await listWorkspaces()
     let home: WorkspaceInfo | null = call.workspaceId ? (list.find((w) => w.id === call.workspaceId) ?? null) : null
     if (call.workspaceId && !home) {
@@ -189,6 +189,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       tool: call.tool,
       op,
       files,
+      ...(ops ? { ops } : {}),
       src: call.src,
       ...(detail ? { detail } : {}),
       ...(background ? { bg: true } : {})
@@ -221,7 +222,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     for (const a of activities) {
       const cache = a.root ? ignoreCache.get(a.root) : undefined
-      a.files = a.files.filter((f) => !/(^|\/)\.git(\/|$)/.test(f) && !(cache && cache.get(f)))
+      const keep = a.files.map((f) => !/(^|\/)\.git(\/|$)/.test(f) && !(cache && cache.get(f)))
+      a.files = a.files.filter((_, i) => keep[i])
+      // Per-file ops stay lined up with the files that are left.
+      if (a.ops) a.ops = a.ops.filter((_, i) => keep[i])
     }
   }
 

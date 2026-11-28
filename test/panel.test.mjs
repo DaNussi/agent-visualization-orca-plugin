@@ -245,6 +245,30 @@ test('running tools: a ring, satellites and a label while they run, then gone', 
   assert.equal(r.runs.length, 0, 'finished calls are forgotten')
 })
 
+test('a command that reads one file and writes another shows both, from its satellite', () => {
+  const info = { agentKey: 'C2', agentInfo: { name: 'C2', ws: 'alpha › main', worktree: 'main' }, targets: ['alpha/out/all.ts', 'alpha/src/fresh.ts'] }
+  s.apply({ id: 'mix1', t: now, op: 'write', ops: ['write', 'read'], tool: 'Bash', agent: 'claude', detail: 'cat fresh.ts > all.ts' }, info)
+  const out = s.files.get('alpha/out/all.ts')
+  const src = s.files.get('alpha/src/fresh.ts')
+  assert.equal(out.lastOp, 'write')
+  assert.equal(out.changes, 1)
+  assert.equal(src.lastOp, 'read')
+  assert.equal(src.reads, 1)
+  assert.equal(src.changes, undefined)
+  const beams = s.beams.filter((b) => b.call.id === 'mix1')
+  assert.deepEqual(
+    beams.map((b) => b.op),
+    ['write', 'read']
+  )
+  assert.ok(
+    s.ripples.some((r) => r.node === src),
+    'the read file ripples'
+  )
+  assert.ok(!s.ripples.some((r) => r.node === out), 'the written file does not')
+  const sats = s.satellites(1, 1)
+  assert.ok(sats.has(beams[0].call), 'the running command has a satellite its beams start from')
+})
+
 test('a call whose end never arrives stops counting once the agent moves on', () => {
   const info = { agentKey: 'L', agentInfo: { name: 'L', ws: 'alpha › main', worktree: 'main' }, targets: [] }
   s.apply({ id: 'lost1', t: now, op: 'exec', tool: 'Bash', agent: 'claude', detail: 'sleep 1' }, info)

@@ -6,6 +6,9 @@ export interface Extracted {
   /** Paths as the agent wrote them (absolute or relative), '/'-separated. */
   paths: string[]
   detail?: string
+  /** Per path, how it is touched, when that differs between paths (a command that reads one
+   * file and writes another); otherwise every path is touched as `op`. */
+  ops?: Op[]
   /** The command was started in the background (it keeps running after the call returns). */
   background?: boolean
 }
@@ -145,10 +148,14 @@ function tokenize(segment: string): string[] {
   return tokens
 }
 
-/** Best-effort file extraction from a shell command line. */
-export function fromCommand(command: string): { op: Op; paths: string[] } {
+// How strongly an op changes a file: a path touched several ways keeps the strongest.
+const STRENGTH: Record<Op, number> = { delete: 5, write: 4, edit: 3, read: 2, search: 1, exec: 0, other: 0 }
+
+/** Best-effort file extraction from a shell command line, with how each path is touched. */
+export function fromCommand(command: string): { op: Op; paths: string[]; ops: Op[] } {
   const reads: string[] = []
   const writes: string[] = []
+  const edits: string[] = []
   const deletes: string[] = []
   const searches: string[] = []
   // Heredoc bodies are content, not arguments.
@@ -156,9 +163,15 @@ export function fromCommand(command: string): { op: Op; paths: string[] } {
   for (const raw of body.split(/&&|\|\||;|\||\n/)) {
     const segment = raw.trim()
     if (!segment) continue
-    for (const m of segment.matchAll(/(?:^|\s)\d?>{1,2}\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g)) {
-      const target = m[1].replace(/^['"]|['"]$/g, '')
-      if (looksLikePath(target) && !target.startsWith('&')) writes.push(target)
+    for (const m of segment.matchAll(/(?:^|\s)\d?(>{1,2})\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g)) {
+      const target = m[2].replace(/^['"]|['"]$/g, '')
+      // "> file" replaces it, ">> file" appends to it.
+      if (looksLikePath(target) && !target.startsWith('&')) (m[1] === '>>' ? edits : writes).push(target)
+    }
+    // "< file" feeds it to the command.
+    for (const m of segment.matchAll(/(?:^|\s)<\s*("[^"]+"|'[^']+'|[^\s;&|<]+)/g)) {
+      const source = m[1].replace(/^['"]|['"]$/g, '')
+      if (looksLikePath(source)) reads.push(source)
     }
     const tokens = tokenize(segment.replace(/\d?>{1,2}\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g, ''))
     let i = 0
@@ -171,7 +184,9 @@ export function fromCommand(command: string): { op: Op; paths: string[] } {
     // After a search's pattern, a bare word ("backend") is a folder to search.
     const bareOk = PATTERN_FIRST.has(cmd) || SEARCH_CMDS.has(cmd)
     const args = positional(cmd, tokens.slice(i + 1)).filter((a) => looksLikePath(a) || (bareOk && /^[A-Za-z_][\w.-]*$/.test(a)))
-    if (DELETE_CMDS.has(cmd)) deletes.push(...args)
+    const inPlace = (cmd === 'sed' || cmd === 'perl') && tokens.slice(i + 1).some((t) => /^-\w*i/.test(t) || t === '--in-place')
+    if (inPlace) edits.push(...args)
+    else if (DELETE_CMDS.has(cmd)) deletes.push(...args)
     else if (WRITE_CMDS.has(cmd)) {
       if ((cmd === 'cp' || cmd === 'mv' || cmd === 'copy-item' || cmd === 'move-item') && args.length > 1) {
         reads.push(...args.slice(0, -1))
@@ -183,8 +198,20 @@ export function fromCommand(command: string): { op: Op; paths: string[] } {
     else if (cmd === 'git' || cmd === 'npm' || cmd === 'npx' || cmd === 'pnpm' || cmd === 'yarn') continue
     else reads.push(...args.filter((a) => /\.[A-Za-z0-9]{1,8}$/.test(a)))
   }
-  const op: Op = deletes.length ? 'delete' : writes.length ? 'write' : reads.length ? 'read' : searches.length ? 'search' : 'exec'
-  return { op, paths: [...writes, ...deletes, ...reads, ...searches] }
+  // One entry per path, keeping the strongest way it was touched (a moved file is deleted, etc.).
+  const byPath = new Map<string, Op>()
+  const add = (list: string[], op: Op) => {
+    for (const p of list) if (STRENGTH[op] > STRENGTH[byPath.get(p) ?? 'other']) byPath.set(p, op)
+  }
+  add(writes, 'write')
+  add(deletes, 'delete')
+  add(edits, 'edit')
+  add(reads, 'read')
+  add(searches, 'search')
+  const paths = [...byPath.keys()]
+  const ops = [...byPath.values()]
+  const op = ops.reduce<Op>((best, o) => (STRENGTH[o] > STRENGTH[best] ? o : best), 'exec')
+  return { op, paths, ops }
 }
 
 /** Files named by a Codex / unified apply_patch body. */
@@ -240,6 +267,7 @@ export function extract(tool: string, input: unknown, options: { windows?: boole
 
   let op = opForTool(tool)
   const paths: string[] = [...out.paths]
+  const pathOps = new Map<string, Op>() // per path, when a command says how each is touched
   let detail: string | undefined
 
   for (const s of out.strings) {
@@ -257,22 +285,26 @@ export function extract(tool: string, input: unknown, options: { windows?: boole
     const fromCmd = fromCommand(command)
     if (op === 'exec' || op === 'other' || !paths.length) {
       paths.push(...fromCmd.paths)
+      fromCmd.paths.forEach((p, i) => pathOps.set(p, fromCmd.ops[i]))
       if (op === 'exec' || op === 'other') op = fromCmd.op
     }
   }
   const seen = new Set<string>()
   const unique: string[] = []
+  const ops: Op[] = []
   for (const p of paths) {
     const n = normalizePath(p, options.windows)
     if (n && !seen.has(n)) {
       seen.add(n)
       unique.push(n)
+      ops.push(pathOps.get(p) ?? op)
     }
   }
+  const mixed = ops.slice(0, 24).some((o) => o !== op)
   if (!unique.length && op !== 'exec' && op !== 'search' && op !== 'other' && !detail) op = 'other'
   detail ??= describe(input)
   const background = typeof input === 'object' && input !== null && (input as Record<string, unknown>).run_in_background === true
-  return { op, paths: unique.slice(0, 24), detail, ...(background ? { background } : {}) }
+  return { op, paths: unique.slice(0, 24), detail, ...(mixed ? { ops: ops.slice(0, 24) } : {}), ...(background ? { background } : {}) }
 }
 
 /** Is `p` absolute (POSIX, Windows drive or UNC)? */
