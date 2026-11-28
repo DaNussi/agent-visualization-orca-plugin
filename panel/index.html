@@ -66,6 +66,21 @@
       .agent .state { flex: none; font-size: 10px; padding: 0 5px; border-radius: 8px; background: var(--orca-muted, #222); color: var(--orca-muted-foreground, #aaa); }
       .agent .state.working { color: var(--op-write); }
       .agent .state.blocked { color: var(--op-edit); }
+      .agent { pointer-events: auto; cursor: pointer; }
+      .agent:hover { border-color: color-mix(in srgb, var(--ac) 60%, var(--orca-border, #333)); }
+      .agent.followed { border-color: var(--ac); box-shadow: 0 0 0 1px var(--ac), 0 0 10px color-mix(in srgb, var(--ac) 45%, transparent); }
+
+      .btn.toggle.on { color: var(--orca-foreground, #fff); background: var(--orca-secondary, #2a2a2a); border-color: color-mix(in srgb, var(--orca-foreground, #fff) 35%, transparent); }
+      .chip {
+        font: inherit; font-size: 11px; display: inline-flex; align-items: center; gap: 5px; max-width: 260px;
+        padding: 2px 6px 2px 7px; border-radius: 10px; cursor: pointer; white-space: nowrap; overflow: hidden;
+        color: var(--orca-foreground, #eee); background: color-mix(in srgb, var(--ac) 16%, var(--orca-card, #1a1a1a));
+        border: 1px solid var(--ac);
+      }
+      .chip b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+      .chip .swatch { width: 7px; height: 7px; border-radius: 50%; background: var(--ac); flex: none; }
+      .chip .x { color: var(--orca-muted-foreground, #aaa); margin-left: 2px; }
+      .chip:hover .x { color: var(--orca-foreground, #fff); }
 
       .legend {
         position: absolute; right: 8px; bottom: 8px; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end;
@@ -116,8 +131,8 @@
         <button data-mode="replay" title="Replay the recorded history, Gource style">Replay</button>
         <button data-mode="demo" title="Simulated agents, to try it out">Demo</button>
       </div>
-      <select id="scope" title="Which workspace to show">
-        <option value="all">All workspaces</option>
+      <select id="scope" title="Which projects to show: each project is its own graph, with its worktrees merged into it">
+        <option value="all">All projects</option>
         <option value="focused">This workspace</option>
       </select>
       <select id="label" title="Label agents by name, workspace, or both">
@@ -129,6 +144,8 @@
         <option value="graph">Layout: graph</option>
         <option value="tree">Layout: tree</option>
       </select>
+      <button class="btn toggle" id="followActive" title="Keep the camera on whichever agent is working right now">Follow active</button>
+      <button class="chip" id="following" style="display: none" title="Stop following (Esc)"><span class="swatch"></span>Following <b id="following-name"></b><span class="x">✕</span></button>
       <span class="spacer"></span>
       <button class="btn" id="fit" title="Fit the view (or double-click the canvas)">Fit</button>
     </div>

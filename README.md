@@ -19,11 +19,28 @@ a beam per tool call coloured by what it does:
   idle gaps; scrub, pause, and pick a speed from 1× to 64×.
 - **Demo**: simulated agents on a made-up repo, so you can try it out.
 
-Use **This workspace / All workspaces** to scope the view. **Layout: graph** is a force
-simulation like Obsidian's graph view: drag a file or folder to pull it around, hover one to
-highlight its links. **Layout: tree** is a tidy fixed layout. Folders that only hold one subfolder
-(`src/main/java/...`) show as a single node. Scroll to zoom, drag the background to pan,
-double-click or **Fit** to return to auto-framing. Hover a file, folder or agent for details.
+Each **project** is a graph of its own, an island labelled with the project's name; islands are
+packed side by side. A project's **worktrees** share its graph: files are merged by path relative
+to the worktree, so `src/app.ts` in two worktrees is one node. Once a project has more than one
+worktree, each touched file gets a ring coloured by the worktree(s) that touched it (split into
+arcs when several did), and the legend under the project name lists them: hover an entry to
+highlight that worktree's files and agents, click it to keep the highlight (Esc clears it).
+Workspaces named without a project (`project › worktree`) are projects of their own.
+
+Scope the view to **All projects**, **This workspace**, or a single **Project**. **Layout: graph**
+is a force simulation like Obsidian's graph view: drag a file or folder to pull it around, hover
+one to highlight its links. **Layout: tree** is a tidy fixed layout, one balloon per project.
+Folders that only hold one subfolder (`src/main/java/...`) show as a single node. Scroll to zoom,
+drag the background to pan, double-click or **Fit** to return to auto-framing. Hover a file,
+folder or agent for details.
+
+**Follow an agent** by clicking its orb or its row in the agent list: the camera glides after it
+and keeps it and the files it is working on in view, zooming out on the way when it heads somewhere
+far. The followed agent has a dashed ring and a highlighted row; click it again, press Esc, click
+the **Following …** chip, or drag the view to stop. Scrolling while following zooms in or out
+without letting go. **Follow active** follows whichever agent is working, sticking with one for a
+few seconds (longer while it stays busy) so the camera doesn't ping-pong; dragging the view or
+**Fit** pauses it for 30 seconds. Both choices are remembered.
 
 ## How it works
 

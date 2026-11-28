@@ -11,9 +11,10 @@ const ctx = canvas.getContext('2d')
 const scene = new Scene()
 const state = {
   mode: 'live', // live | replay | demo
-  scope: 'all', // focused | all
-  focus: null, // { workspaceId, terminals: Set, name, root }
+  scope: 'all', // all | focused | project:<name>
+  focus: null, // { workspaceId, terminals: Set, name, ws, root }
   workspaces: [],
+  projects: new Set(), // project names seen, for the scope menu
   history: [],
   byId: new Map(), // activity id -> activity
   rev: 0, // activity.since cursor
@@ -76,8 +77,15 @@ function agentWorkspace(a) {
   return w?.name ?? ''
 }
 
+// Workspaces are named "project › worktree" by the worker; one without " › " is a project of
+// its own (a plain folder, or a repo's main checkout, whose worktree is named like the project).
+const SEP = ' › '
+const projectOf = (ws) => (ws.includes(SEP) ? ws.slice(0, ws.indexOf(SEP)) : ws) || 'other'
+const worktreeOf = (ws) => (ws.includes(SEP) ? ws.slice(ws.indexOf(SEP) + SEP.length) : ws) || 'other'
+
 function belongs(a) {
   if (state.mode === 'demo') return true
+  if (state.scope.startsWith('project:')) return projectOf(agentWorkspace(a)) === state.scope.slice(8)
   if (state.scope === 'all' || !state.focus) return true
   const f = state.focus
   if (f.workspaceId && a.workspaceId === f.workspaceId) return true
@@ -85,9 +93,15 @@ function belongs(a) {
   return !!(f.root && a.root && a.root.toLowerCase() === f.root.toLowerCase())
 }
 
+/** A project's top-level key. A '/' in its name must not become a folder level: use a look-alike. */
+const projectKey = (project) => project.replaceAll('/', '∕')
+
+/**
+ * Scene keys: the project, then the path relative to the worktree, so the worktrees of a project
+ * share one graph and the same file in two worktrees is one node.
+ */
 function keysFor(a) {
-  // A branch name's '/' (feature/x) must not become a folder level: use a look-alike.
-  const prefix = state.mode !== 'demo' && (state.scope === 'all' || !state.focus) ? (a.ws || 'other').replaceAll('/', '∕') : ''
+  const prefix = projectKey(projectOf(agentWorkspace(a)))
   const keys = []
   for (const raw of a.files) {
     let rel = raw
@@ -95,15 +109,15 @@ function keysFor(a) {
       const parts = rel.split('/').filter((p) => p && p !== '..')
       rel = `‹outside›/${parts.slice(-2).join('/')}`
     }
-    if (rel === '.' || rel === '') keys.push(prefix)
-    else keys.push(prefix ? `${prefix}/${rel}` : rel)
+    keys.push(rel === '.' || rel === '' ? prefix : `${prefix}/${rel}`)
   }
   return keys
 }
 
 function show(a, instant = false) {
   if (!belongs(a)) return
-  scene.apply(a, { agentKey: agentKey(a), agentInfo: { name: agentName(a), ws: agentWorkspace(a) }, targets: keysFor(a), instant })
+  const ws = agentWorkspace(a)
+  scene.apply(a, { agentKey: agentKey(a), agentInfo: { name: agentName(a), ws, worktree: worktreeOf(ws) }, targets: keysFor(a), instant })
   const st = state.meta.get(a.terminalId)?.state
   if (st) scene.setAgentState(agentKey(a), st)
 }
@@ -136,16 +150,27 @@ async function rebuild() {
   ordinals.clear()
   scene.now = Date.now()
   if (state.mode === 'demo') {
-    scene.addSkeleton(demo.repo)
+    for (const [project, files] of demo.projects) scene.addSkeleton(files.map((f) => `${project}/${f}`))
     demo.start()
     return updateEmpty()
   }
   demo.stop()
-  if (state.scope === 'focused' && state.focus?.root) {
-    const files = await skeletonFor(state.focus.root)
+  // The repository skeleton, dim, for a single workspace or the worktrees of one project
+  // (merged by relative path, so a few worktrees cost little more than one).
+  const roots =
+    state.scope === 'focused' && state.focus?.root
+      ? [[state.focus.root, state.focus.ws]]
+      : state.scope.startsWith('project:')
+        ? state.workspaces.filter((w) => projectOf(w.name) === state.scope.slice(8) && w.path).slice(0, 4).map((w) => [w.path, w.name])
+        : []
+  const skeleton = new Set()
+  for (const [root, ws] of roots) {
+    const files = await skeletonFor(root)
     if (seq !== buildSeq) return
-    scene.addSkeleton(files.slice(0, 2500))
+    const prefix = projectKey(projectOf(ws || 'other'))
+    for (const f of files) if (skeleton.size < 2500) skeleton.add(`${prefix}/${f}`)
   }
+  scene.addSkeleton(skeleton)
   if (state.mode === 'live') {
     // Recent history appears already touched, so the tree reflects the last hour's work.
     const since = Date.now() - 60 * 60_000
@@ -219,6 +244,7 @@ async function readFocus(context) {
     workspaceId: context.workspaceId ?? null,
     terminals: new Set(context.terminals.map((t) => t.id)),
     name: context.displayName,
+    ws: ws?.name ?? context.displayName ?? '',
     root
   }
   for (const t of context.terminals) {
@@ -256,6 +282,7 @@ function ingest(events) {
     if (last && e.t < last.t) sort = true
     state.history.push(e)
     state.byId.set(e.id, e)
+    noteProject(agentWorkspace(e))
     // Calls older than a few seconds (a transcript backfill) mark the tree without animating.
     if (state.mode === 'live') show(e, e.t < Date.now() - LIVE_ANIMATE_MS)
   }
@@ -305,6 +332,7 @@ async function pull() {
 async function connect() {
   const wss = await request('workspaces.get', {})
   state.workspaces = wss?.workspaces ?? []
+  for (const w of state.workspaces) noteProject(w.name)
   let context = null
   try {
     context = await window.orca.host.call('workspace.readContext', {})
@@ -345,6 +373,7 @@ async function connect() {
     const before = state.focus?.workspaceId
     if (next?.workspaceId && !state.workspaces.some((w) => w.id === next.workspaceId)) {
       state.workspaces = (await request('workspaces.get', {}))?.workspaces ?? state.workspaces
+      for (const w of state.workspaces) noteProject(w.name)
     }
     await readFocus(next)
     if (state.scope === 'focused' && state.mode !== 'demo' && before !== state.focus?.workspaceId) void rebuild()
@@ -359,14 +388,25 @@ function updateHud() {
   const agents = [...scene.agents.values()].filter((a) => scene.agentVisible(a)).sort((a, b) => b.lastActive - a.lastActive)
   const width = canvas.clientWidth
   const max = canvas.clientHeight < 300 ? 2 : width < 260 ? 3 : 5
-  $('agents').innerHTML = agents
-    .slice(0, max)
+  const followed = scene.following
+  const rows = agents.slice(0, max)
+  // The followed agent always has a row, so it can be clicked off again.
+  if (followed && !rows.includes(followed)) rows[rows.length - 1] = followed
+  $('agents').innerHTML = rows
     .map(
       (a) =>
-        `<div class="agent"><span class="swatch" style="background:${a.color}"></span><span class="name">${esc(scene.labelFor(a))}</span>` +
+        `<div class="agent${a === followed ? ' followed' : ''}" data-key="${esc(a.key)}" style="--ac:${a.color}" title="${a === followed ? 'Stop following' : 'Follow this agent'}">` +
+        `<span class="swatch" style="background:${a.color}"></span><span class="name">${esc(scene.labelFor(a))}</span>` +
         `<span class="state ${a.state}">${esc(a.state)}</span><span class="act">${esc(a.action)}</span></div>`
     )
     .join('')
+  const chip = $('following')
+  chip.style.display = followed ? '' : 'none'
+  if (followed) {
+    chip.style.setProperty('--ac', followed.color)
+    $('following-name').textContent = scene.labelFor(followed, 'name') + (scene.follow.key === followed.key ? '' : ' · auto')
+  }
+  $('followActive').classList.toggle('on', scene.follow.auto)
   let touched = 0
   const types = new Map() // label -> { color, n }
   for (const f of scene.files.values()) {
@@ -402,9 +442,10 @@ function updateEmpty() {
     el.querySelector('div').innerHTML = '<b>Nothing to replay yet.</b><br />Replay covers the last 24 hours of agent tool calls.'
     el.classList.add('show')
   } else if (state.mode === 'live' && !hasAny) {
-    const elsewhere = state.scope === 'focused' && state.history.some((a) => a.t > Date.now() - 3600_000)
+    const elsewhere = state.scope !== 'all' && state.history.some((a) => a.t > Date.now() - 3600_000)
+    const where = state.scope === 'focused' ? 'this workspace' : esc(state.scope.slice(8))
     el.querySelector('div').innerHTML = elsewhere
-      ? '<b>No agent activity in this workspace.</b><br />Agents are working in other workspaces: choose <b>All workspaces</b> to see them.'
+      ? `<b>No agent activity in ${where}.</b><br />Agents are working elsewhere: choose <b>All projects</b> to see them.`
       : '<b>Waiting for agents…</b><br />Agents appear here as soon as they read or edit files: Orca chats, terminal agents, and Claude Code or Codex sessions on this machine.<br /><br />Press <b>Demo</b> to see what it looks like.'
     el.classList.add('show')
   } else el.classList.remove('show')
@@ -434,9 +475,82 @@ $('scope').addEventListener('change', (e) => {
 })
 try {
   const saved = localStorage.getItem('agent-swarm.scope')
-  if (saved === 'focused' || saved === 'all') state.scope = saved
+  if (saved === 'focused' || saved === 'all' || saved?.startsWith('project:')) state.scope = saved
 } catch {}
-$('scope').value = state.scope
+
+/** A project to offer in the scope menu (from workspaces and from activity). */
+function noteProject(ws) {
+  if (!ws) return
+  const p = projectOf(ws)
+  if (state.projects.has(p)) return
+  state.projects.add(p)
+  refreshScopeOptions()
+}
+
+/** All projects / This workspace, then one entry per known project. */
+function refreshScopeOptions() {
+  const names = new Set(state.projects)
+  if (state.scope.startsWith('project:')) names.add(state.scope.slice(8))
+  const sel = $('scope')
+  sel.innerHTML =
+    '<option value="all">All projects</option><option value="focused">This workspace</option>' +
+    [...names]
+      .sort((a, b) => a.localeCompare(b))
+      .map((p) => `<option value="project:${esc(p)}">Project: ${esc(p)}</option>`)
+      .join('')
+  sel.value = state.scope
+}
+refreshScopeOptions()
+
+// ---------- following an agent ----------
+
+/** Follow an agent (by key), or stop with null. The pick is remembered across reloads. */
+function setFollow(key) {
+  scene.setFollow(key)
+  try {
+    if (key) localStorage.setItem('agent-swarm.follow', key)
+    else localStorage.removeItem('agent-swarm.follow')
+  } catch {}
+  updateHud()
+}
+
+function toggleFollow(key) {
+  // Clicking the agent being followed stops following it (an automatic pick becomes a pinned one).
+  setFollow(scene.follow.key === key ? null : key)
+}
+
+function setFollowActive(on) {
+  scene.follow.auto = on
+  scene.follow.pausedUntil = 0
+  try {
+    localStorage.setItem('agent-swarm.followActive', on ? '1' : '0')
+  } catch {}
+  updateHud()
+}
+
+/** Stop following altogether (the chip's ✕, Esc). */
+function stopFollowing() {
+  setFollow(null)
+  if (scene.follow.auto) setFollowActive(false)
+  scene.camera.manualUntil = 0
+}
+
+try {
+  scene.follow.auto = localStorage.getItem('agent-swarm.followActive') === '1'
+  scene.follow.key = localStorage.getItem('agent-swarm.follow') || null
+} catch {}
+$('followActive').addEventListener('click', () => setFollowActive(!scene.follow.auto))
+$('following').addEventListener('click', stopFollowing)
+// Rows are rebuilt a few times a second, so act on pointerdown rather than click.
+$('agents').addEventListener('pointerdown', (e) => {
+  const row = e.target.closest('.agent')
+  if (row) toggleFollow(row.dataset.key)
+})
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return
+  scene.wtPin = null
+  stopFollowing()
+})
 function setLabelMode(mode) {
   scene.labelMode = mode
   $('label').value = mode
@@ -465,7 +579,13 @@ $('layout').addEventListener('change', (e) => {
   setLayoutMode(e.target.value)
   scene.camera.manualUntil = 0
 })
-$('fit').addEventListener('click', () => (scene.camera.manualUntil = 0))
+/** Back to framing everything: stops following, and holds "follow active" off for a while. */
+function fitAll() {
+  if (scene.follow.key) setFollow(null)
+  if (scene.follow.auto) scene.follow.pausedUntil = performance.now() + 30_000
+  scene.camera.manualUntil = 0
+}
+$('fit').addEventListener('click', fitAll)
 $('play').addEventListener('click', () => {
   const r = state.replay
   if (!r.playing && r.now >= r.t1) seekReplay(0)
@@ -480,14 +600,27 @@ $('scrub').addEventListener('input', (e) => {
 })
 $('scrub').addEventListener('change', () => (scrubbing = false))
 
-// Pan and zoom; in the graph view, drag a file or folder to pull it around.
+// Pan and zoom; in the graph view, drag a file or folder to pull it around. Click an agent to
+// follow it, a worktree in a project's legend to keep it highlighted.
 let drag = null
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId)
   canvas.classList.add('dragging')
   const rect = canvas.getBoundingClientRect()
-  const hit = scene.layoutMode === 'graph' ? scene.pick(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height) : null
-  if (hit && hit.kind !== 'agent') {
+  const sx = e.clientX - rect.left
+  const sy = e.clientY - rect.top
+  const start = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY }
+  const legend = scene.pickLegend(sx, sy)
+  if (legend) {
+    drag = { ...start, legend }
+    return
+  }
+  const hit = scene.pick(sx, sy, rect.width, rect.height)
+  if (hit?.kind === 'agent') {
+    drag = { ...start, agent: hit.node }
+    return
+  }
+  if (hit && scene.layoutMode === 'graph') {
     drag = { node: hit.node }
     scene.grab(hit.node)
     scene.hover = hit
@@ -495,7 +628,7 @@ canvas.addEventListener('pointerdown', (e) => {
     scene.camera.manualUntil = performance.now() + 30_000
     return
   }
-  drag = { x: e.clientX, y: e.clientY }
+  drag = start
 })
 canvas.addEventListener('pointermove', (e) => {
   if (drag?.node) {
@@ -507,11 +640,20 @@ canvas.addEventListener('pointermove', (e) => {
     return
   }
   if (drag) {
+    // A few pixels of slack, so a click on an agent or legend isn't taken for a pan.
+    if (!drag.panning && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) return
+    if (!drag.panning) {
+      drag.panning = true
+      // Taking the camera stops following a clicked agent; "follow active" waits a while.
+      if (scene.follow.key) setFollow(null)
+      scene.camera.vx = scene.camera.vy = scene.camera.vs = 0
+    }
     const cam = scene.camera
     cam.x -= (e.clientX - drag.x) / cam.scale
     cam.y -= (e.clientY - drag.y) / cam.scale
     cam.manualUntil = performance.now() + 30_000
-    drag = { x: e.clientX, y: e.clientY }
+    drag.x = e.clientX
+    drag.y = e.clientY
     $('tip').style.display = 'none'
     return
   }
@@ -519,11 +661,20 @@ canvas.addEventListener('pointermove', (e) => {
 })
 canvas.addEventListener('pointerup', () => {
   if (drag?.node) scene.release(drag.node)
+  else if (drag && !drag.panning) {
+    if (drag.agent) toggleFollow(drag.agent.key)
+    else if (drag.legend) {
+      const l = drag.legend
+      const same = scene.wtPin && scene.wtPin.island === l.island && scene.wtPin.name === l.name
+      scene.wtPin = same ? null : l
+    }
+  }
   drag = null
   canvas.classList.remove('dragging')
 })
 canvas.addEventListener('pointerleave', () => {
   $('tip').style.display = 'none'
+  scene.wtHover = null
   if (!drag) scene.hover = null
 })
 canvas.addEventListener(
@@ -531,6 +682,13 @@ canvas.addEventListener(
   (e) => {
     e.preventDefault()
     const cam = scene.camera
+    if (scene.following) {
+      // Zooming while following keeps following, closer or further out.
+      const k = Math.exp(-e.deltaY * 0.0015)
+      cam.followZoom = Math.max(0.2, Math.min(6, cam.followZoom * k))
+      cam.scale = Math.max(0.005, Math.min(8, cam.scale * k))
+      return
+    }
     const rect = canvas.getBoundingClientRect()
     const sx = e.clientX - rect.left
     const sy = e.clientY - rect.top
@@ -543,30 +701,38 @@ canvas.addEventListener(
   },
   { passive: false }
 )
-canvas.addEventListener('dblclick', () => (scene.camera.manualUntil = 0))
+canvas.addEventListener('dblclick', fitAll)
 
 function hover(e) {
   const rect = canvas.getBoundingClientRect()
   const sx = e.clientX - rect.left
   const sy = e.clientY - rect.top
-  const hit = scene.pick(sx, sy, rect.width, rect.height)
+  const legend = scene.pickLegend(sx, sy)
+  scene.wtHover = legend
+  const hit = legend ? null : scene.pick(sx, sy, rect.width, rect.height)
   scene.hover = hit
-  canvas.style.cursor = hit && hit.kind !== 'agent' && scene.layoutMode === 'graph' ? 'pointer' : ''
+  canvas.style.cursor = legend || hit?.kind === 'agent' || (hit && scene.layoutMode === 'graph') ? 'pointer' : ''
   const tip = $('tip')
-  if (!hit) {
+  if (!hit && !legend) {
     tip.style.display = 'none'
     return
   }
-  if (hit.kind === 'dir') {
+  if (legend) {
+    let n = 0
+    for (const f of scene.files.values()) if (f.island === legend.island && f.wts?.has(legend.name)) n++
+    tip.innerHTML = `${esc(legend.island.name)} › ${esc(legend.name)}<br /><span class="sub">worktree · ${n} file${n === 1 ? '' : 's'} touched · click to keep highlighted</span>`
+  } else if (hit.kind === 'dir') {
     const d = hit.node
     tip.innerHTML = `${esc(d.key)}/<br /><span class="sub">${d.files.length} file${d.files.length === 1 ? '' : 's'} · ${d.children.length} folder${d.children.length === 1 ? '' : 's'}</span>`
   } else if (hit.kind === 'file') {
     const f = hit.node
-    tip.innerHTML = `${esc(f.key)}<br /><span class="sub">${esc(f.type)} · ${f.touches ? `${f.touches} touch${f.touches > 1 ? 'es' : ''} · last ${esc(f.lastOp)} ${ago(f.lastTouch)}` : 'not touched'}</span>`
+    const wts = f.wts ? `<br /><span class="sub">worktree${f.wts.size > 1 ? 's' : ''}: ${esc([...f.wts].join(', '))}</span>` : ''
+    tip.innerHTML = `${esc(f.key)}<br /><span class="sub">${esc(f.type)} · ${f.touches ? `${f.touches} touch${f.touches > 1 ? 'es' : ''} · last ${esc(f.lastOp)} ${ago(f.lastTouch)}` : 'not touched'}</span>${wts}`
   } else {
     const a = hit.node
     const ws = a.ws ? `<br /><span class="sub">workspace: ${esc(a.ws)}</span>` : ''
-    tip.innerHTML = `${esc(scene.labelFor(a, 'name'))} <span class="sub">(${esc(a.kind)})</span>${ws}<br /><span class="sub">${esc(a.state)} · ${esc(a.action || 'idle')}</span>`
+    const act = scene.following === a ? 'click to stop following' : 'click to follow'
+    tip.innerHTML = `${esc(scene.labelFor(a, 'name'))} <span class="sub">(${esc(a.kind)})</span>${ws}<br /><span class="sub">${esc(a.state)} · ${esc(a.action || 'idle')} · ${act}</span>`
   }
   tip.style.display = 'block'
   const x = Math.min(sx + 12, rect.width - tip.offsetWidth - 4)
