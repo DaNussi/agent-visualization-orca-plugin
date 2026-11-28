@@ -1,0 +1,64 @@
+name: Auto-format
+
+# Runs Prettier and `eslint --fix` on a pull request's branch and pushes a fix-up commit when they
+# change anything. Only for branches in this repository: fork PRs get a read-only token, so they
+# are skipped (CI's format check still reports on them).
+#
+# No loop: a push made with the default GITHUB_TOKEN does not start new workflow runs. If the
+# AUTOFORMAT_TOKEN secret (a fine-grained PAT or GitHub App token with contents: write) is set, it
+# is used instead so CI also runs on the fix-up commit; that run of this workflow then finds
+# nothing to change and stops.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autoformat-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: Format and push
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The branch itself (not the merge commit), so the fix-up can be pushed to it.
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.AUTOFORMAT_TOKEN || github.token }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # Unfixable lint errors are CI's to report; fix what can be fixed and carry on.
+      - run: npx eslint . --fix || true
+      - run: npx prettier --write .
+      - name: Commit and push changes
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet; then
+            echo "Already formatted."
+            exit 0
+          fi
+          # Someone pushed since this run started: leave it to the run for the newer commit.
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo "Branch moved on; skipping."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am 'style: auto-format (prettier --write, eslint --fix)'
+          git push origin "HEAD:refs/heads/$HEAD_REF"
