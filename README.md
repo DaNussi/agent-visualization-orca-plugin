@@ -19,8 +19,11 @@ a beam per tool call coloured by what it does:
   idle gaps; scrub, pause, and pick a speed from 1× to 64×.
 - **Demo**: simulated agents on a made-up repo, so you can try it out.
 
-Use **This workspace / All workspaces** to scope the view. Scroll to zoom, drag to pan,
-double-click or **Fit** to return to auto-framing. Hover a file or an agent for details.
+Use **This workspace / All workspaces** to scope the view. **Layout: graph** is a force
+simulation like Obsidian's graph view: drag a file or folder to pull it around, hover one to
+highlight its links. **Layout: tree** is a tidy fixed layout. Folders that only hold one subfolder
+(`src/main/java/...`) show as a single node. Scroll to zoom, drag the background to pan,
+double-click or **Fit** to return to auto-framing. Hover a file, folder or agent for details.
 
 ## How it works
 

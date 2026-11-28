@@ -86,7 +86,8 @@ function belongs(a) {
 }
 
 function keysFor(a) {
-  const prefix = state.mode !== 'demo' && (state.scope === 'all' || !state.focus) ? (a.ws || 'other') : ''
+  // A branch name's '/' (feature/x) must not become a folder level: use a look-alike.
+  const prefix = state.mode !== 'demo' && (state.scope === 'all' || !state.focus) ? (a.ws || 'other').replaceAll('/', '∕') : ''
   const keys = []
   for (const raw of a.files) {
     let rel = raw
@@ -448,6 +449,22 @@ try {
   if (saved === 'name' || saved === 'workspace' || saved === 'both') setLabelMode(saved)
 } catch {}
 $('label').addEventListener('change', (e) => setLabelMode(e.target.value))
+function setLayoutMode(mode) {
+  scene.setLayoutMode(mode)
+  $('layout').value = mode
+  try {
+    localStorage.setItem('agent-swarm.layout', mode)
+  } catch {}
+}
+try {
+  const saved = localStorage.getItem('agent-swarm.layout')
+  if (saved === 'graph' || saved === 'tree') setLayoutMode(saved)
+} catch {}
+$('layout').value = scene.layoutMode
+$('layout').addEventListener('change', (e) => {
+  setLayoutMode(e.target.value)
+  scene.camera.manualUntil = 0
+})
 $('fit').addEventListener('click', () => (scene.camera.manualUntil = 0))
 $('play').addEventListener('click', () => {
   const r = state.replay
@@ -463,14 +480,32 @@ $('scrub').addEventListener('input', (e) => {
 })
 $('scrub').addEventListener('change', () => (scrubbing = false))
 
-// Pan and zoom.
+// Pan and zoom; in the graph view, drag a file or folder to pull it around.
 let drag = null
 canvas.addEventListener('pointerdown', (e) => {
-  drag = { x: e.clientX, y: e.clientY }
   canvas.setPointerCapture(e.pointerId)
   canvas.classList.add('dragging')
+  const rect = canvas.getBoundingClientRect()
+  const hit = scene.layoutMode === 'graph' ? scene.pick(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height) : null
+  if (hit && hit.kind !== 'agent') {
+    drag = { node: hit.node }
+    scene.grab(hit.node)
+    scene.hover = hit
+    // Hold the camera still while a node is being dragged.
+    scene.camera.manualUntil = performance.now() + 30_000
+    return
+  }
+  drag = { x: e.clientX, y: e.clientY }
 })
 canvas.addEventListener('pointermove', (e) => {
+  if (drag?.node) {
+    const rect = canvas.getBoundingClientRect()
+    const p = scene.toWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height)
+    scene.dragTo(drag.node, p.x, p.y)
+    scene.camera.manualUntil = performance.now() + 30_000
+    $('tip').style.display = 'none'
+    return
+  }
   if (drag) {
     const cam = scene.camera
     cam.x -= (e.clientX - drag.x) / cam.scale
@@ -483,10 +518,14 @@ canvas.addEventListener('pointermove', (e) => {
   hover(e)
 })
 canvas.addEventListener('pointerup', () => {
+  if (drag?.node) scene.release(drag.node)
   drag = null
   canvas.classList.remove('dragging')
 })
-canvas.addEventListener('pointerleave', () => ($('tip').style.display = 'none'))
+canvas.addEventListener('pointerleave', () => {
+  $('tip').style.display = 'none'
+  if (!drag) scene.hover = null
+})
 canvas.addEventListener(
   'wheel',
   (e) => {
@@ -496,7 +535,7 @@ canvas.addEventListener(
     const sx = e.clientX - rect.left
     const sy = e.clientY - rect.top
     const before = scene.toWorld(sx, sy, rect.width, rect.height)
-    cam.scale = Math.max(0.05, Math.min(8, cam.scale * Math.exp(-e.deltaY * 0.0015)))
+    cam.scale = Math.max(0.005, Math.min(8, cam.scale * Math.exp(-e.deltaY * 0.0015)))
     const after = scene.toWorld(sx, sy, rect.width, rect.height)
     cam.x += before.x - after.x
     cam.y += before.y - after.y
@@ -511,12 +550,17 @@ function hover(e) {
   const sx = e.clientX - rect.left
   const sy = e.clientY - rect.top
   const hit = scene.pick(sx, sy, rect.width, rect.height)
+  scene.hover = hit
+  canvas.style.cursor = hit && hit.kind !== 'agent' && scene.layoutMode === 'graph' ? 'pointer' : ''
   const tip = $('tip')
   if (!hit) {
     tip.style.display = 'none'
     return
   }
-  if (hit.kind === 'file') {
+  if (hit.kind === 'dir') {
+    const d = hit.node
+    tip.innerHTML = `${esc(d.key)}/<br /><span class="sub">${d.files.length} file${d.files.length === 1 ? '' : 's'} · ${d.children.length} folder${d.children.length === 1 ? '' : 's'}</span>`
+  } else if (hit.kind === 'file') {
     const f = hit.node
     tip.innerHTML = `${esc(f.key)}<br /><span class="sub">${esc(f.type)} · ${f.touches ? `${f.touches} touch${f.touches > 1 ? 'es' : ''} · last ${esc(f.lastOp)} ${ago(f.lastTouch)}` : 'not touched'}</span>`
   } else {
@@ -580,7 +624,7 @@ resize()
 let last = performance.now()
 let hudAt = 0
 function frame(t) {
-  const dt = Math.min(0.1, (t - last) / 1000)
+  const dt = Math.min(0.5, (t - last) / 1000)
   last = t
   if (state.mode === 'replay') tickReplay(dt)
   const now = state.mode === 'replay' ? state.replay.now : Date.now()
