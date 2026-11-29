@@ -69,7 +69,7 @@ export const treeMethods = {
     }
     const ease = 1 - Math.exp(-dt * 10)
     for (const f of this.files.values()) {
-      const r = 7 + 5.2 * Math.sqrt(f.index)
+      const r = (7 + 5.2 * Math.sqrt(f.index)) * this.fileScale(f) + this.dotGrowth(f.dir)
       const ang = f.index * GOLDEN
       const dx = (f.dir.x + Math.cos(ang) * r - f.x) * ease
       const dy = (f.dir.y + Math.sin(ang) * r - f.y) * ease
@@ -102,12 +102,14 @@ export const treeMethods = {
     const GAP = 12
     const WEDGE = Math.PI * 1.5
     const PASS_STEP = 9
+    // A folder's file cluster (its files grow with the "Folder size" option), plus room for its dot when the "Folder size" option makes it bigger.
+    const R = (d) => d.radius * (1 + (this.depthScale(d) - 1) * 0.5) + this.dotGrowth(d)
     const measure = (d) => {
       for (const c of d.children) measure(c)
       if (d.children.length > 1) d.children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       d.shift = 0
       if (!d.children.length) {
-        d.extent = d.radius
+        d.extent = R(d)
         return
       }
       // A folder with no files and one subfolder (src/main/java/...) is just a short step.
@@ -119,7 +121,7 @@ export const treeMethods = {
         c.dist = d.ring
         c.rel = 0
         d.shift = d.ring
-        d.extent = Math.max(c.extent, d.ring + d.radius)
+        d.extent = Math.max(c.extent, d.ring + R(d))
         return
       }
       let widest = 0
@@ -130,7 +132,7 @@ export const treeMethods = {
       const total = (ring) => d.children.reduce((sum, c) => sum + width(c, ring), 0)
       // The ring only has to fit the children side by side; each child then sits at least far
       // enough out to clear this folder's files (further out only narrows its angle, so it stays safe).
-      let lo = d.radius + GAP
+      let lo = R(d) + GAP
       let hi = lo
       while (total(hi) > wedge) hi *= 1.6
       if (total(lo) > wedge) {
@@ -148,12 +150,12 @@ export const treeMethods = {
       for (const c of d.children) {
         const w = width(c, d.ring) * share
         c.rel = d.children.length === 1 ? 0 : a + w / 2
-        c.dist = Math.max(d.ring, d.radius + c.extent + GAP)
+        c.dist = Math.max(d.ring, R(d) + c.extent + GAP)
         a += w
       }
       // Smallest enclosing circle centred on the heading axis (the root stays centred).
       const radiusAt = (s) => {
-        let r = d.radius + s
+        let r = R(d) + s
         for (const c of d.children) {
           const x = Math.cos(c.rel) * c.dist - s
           const y = Math.sin(c.rel) * c.dist

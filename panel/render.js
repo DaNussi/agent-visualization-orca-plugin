@@ -52,27 +52,47 @@ export const renderMethods = {
     const wtDim = (n) => (!wt ? 1 : n.island !== wt.island ? 0.12 : n.dir && !n.wts?.has(wt.name) ? 0.15 : 1)
     const dim = (n) => (focus && !focus.has(n) ? 0.18 : 1) * wtDim(n)
 
-    // Links.
+    // Links. With the "Folder size" option, links nearer a project's root are thicker and more
+    // opaque: drawn in the foreground colour, at the edge colour's opacity (about 15%) times the
+    // folder's boost, a bit more than linearly.
+    const edgeStyle = (scale, base) => {
+      if (scale <= 1) {
+        ctx.strokeStyle = theme.edge
+        ctx.globalAlpha = base
+      } else {
+        ctx.strokeStyle = theme.fg
+        ctx.globalAlpha = base * Math.min(0.7, 0.15 * scale ** 1.4)
+      }
+    }
     ctx.lineCap = 'round'
     if (graph) {
-      ctx.lineWidth = 0.9 * px
-      ctx.strokeStyle = theme.edge
-      ctx.globalAlpha = focus ? 0.35 : wt ? 0.5 : 1
-      ctx.beginPath()
+      // One path per depth, as thick (and opaque) as the folder they leave from is big.
+      const byDepth = new Map()
       for (const n of this.nodes) {
         const p = n.link
         if (!p) continue
-        ctx.moveTo(p.x, p.y)
-        ctx.lineTo(n.x, n.y)
+        let list = byDepth.get(p.depth)
+        if (!list) byDepth.set(p.depth, (list = []))
+        list.push(n)
       }
-      ctx.stroke()
+      for (const [, list] of byDepth) {
+        const scale = this.depthScale(list[0].link)
+        edgeStyle(scale, focus ? 0.35 : wt ? 0.5 : 1)
+        ctx.lineWidth = 0.9 * px * scale
+        ctx.beginPath()
+        for (const n of list) {
+          ctx.moveTo(n.link.x, n.link.y)
+          ctx.lineTo(n.x, n.y)
+        }
+        ctx.stroke()
+      }
       ctx.globalAlpha = 1
       // Links of busy folders and of the hovered node stand out.
       ctx.strokeStyle = theme.fg
-      ctx.lineWidth = 1.3 * px
       for (const n of this.nodes) {
         const p = n.link
         if (!p) continue
+        ctx.lineWidth = 1.3 * px * this.depthScale(p)
         const lit = focus ? (focus.has(n) && focus.has(p) && (n === this.hover.node || p === this.hover.node) ? 0.7 : 0) : n.heat * 0.5
         if (lit < 0.03) continue
         ctx.globalAlpha = lit
@@ -86,9 +106,10 @@ export const renderMethods = {
       for (const d of this.dirs.values()) {
         if (d.depth <= 1) continue // projects are separate balloons, not linked to a root
         const p = d.parent
-        ctx.strokeStyle = d.heat * 0.6 > 0.5 ? theme.fg : theme.edge
-        ctx.lineWidth = Math.max(0.6, 2.2 - d.depth * 0.3) * px * Math.min(1.6, Math.max(0.7, s))
-        ctx.globalAlpha = dim(d)
+        const scale = this.depthScale(p)
+        edgeStyle(scale, dim(d))
+        if (d.heat * 0.6 > 0.5) ctx.strokeStyle = theme.fg
+        ctx.lineWidth = Math.max(0.6, 2.2 - d.depth * 0.3) * px * Math.min(1.6, Math.max(0.7, s)) * scale
         ctx.beginPath()
         ctx.moveTo(p.x, p.y)
         ctx.lineTo(d.x, d.y)
@@ -116,7 +137,6 @@ export const renderMethods = {
     // they are drawn in one path per colour and opacity instead of one call each.
     const glow = theme.dark
     const plainAlpha = graph ? (theme.dark ? 0.55 : 0.6) : theme.dark ? 0.3 : 0.4
-    const plainR = this.fileRadius({ touches: 0, heat: 0 }, px)
     const batches = new Map() // `${color}|${alpha}` -> files
     for (const f of this.files.values()) {
       if (f.touches || f.heat > 0 || f.deleted || f === this.hover?.node) continue
@@ -132,8 +152,9 @@ export const renderMethods = {
       ctx.globalAlpha = Number(key.slice(bar + 1))
       ctx.beginPath()
       for (const f of list) {
-        ctx.moveTo(f.x + plainR, f.y)
-        ctx.arc(f.x, f.y, plainR, 0, Math.PI * 2)
+        const r = this.fileRadius(f, px)
+        ctx.moveTo(f.x + r, f.y)
+        ctx.arc(f.x, f.y, r, 0, Math.PI * 2)
       }
       ctx.fill()
     }

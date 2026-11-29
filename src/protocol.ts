@@ -104,7 +104,7 @@ declare module 'orca' {
     'workspaces.get': { output: { workspaces: WorkspaceInfo[] } }
     /** The plugin's options (see contributes.settings), for the pop-out window. */
     'settings.read': { output: { values: Record<string, JsonValue> } }
-    'settings.write': { input: { key: string; value: boolean | string }; output: { ok: true } }
+    'settings.write': { input: { key: string; value: boolean | number | string }; output: { ok: true } }
     /** How to draw the resources each integration reports. */
     'integrations.list': { output: { integrations: IntegrationInfo[] } }
     /**

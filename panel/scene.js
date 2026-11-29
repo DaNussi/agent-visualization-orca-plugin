@@ -608,7 +608,13 @@ export class Scene {
   fileRadius(f, px) {
     const touched = f.touches > 0
     // At least ~1.5 screen pixels, so files stay visible when zoomed far out.
-    return Math.max((touched ? 1.5 : 1) * px, (touched ? 2.6 + Math.min(3, Math.log2(1 + f.touches) * 0.8) : 1.8) + (f.heat ?? 0) * 3)
+    const size = (touched ? 2.6 + Math.min(3, Math.log2(1 + f.touches) * 0.8) : 1.8) * this.fileScale(f)
+    return Math.max((touched ? 1.5 : 1) * px, size + (f.heat ?? 0) * 3)
+  }
+
+  /** Files take after their folder with the "Folder size" option, at half its boost. */
+  fileScale(f) {
+    return f.dir ? 1 + (this.depthScale(f.dir) - 1) * 0.5 : 1
   }
 
   /** The worktree legend entry under a screen point (legends are drawn in screen space). */
@@ -621,7 +627,30 @@ export class Scene {
 
   /** Folder dot size, by how many links it has (as Obsidian sizes notes). */
   dirRadius(d) {
-    return this.layoutMode === 'graph' ? 2.4 + Math.sqrt(d.deg ?? 1) * 1.1 : 2.2
+    return (this.layoutMode === 'graph' ? 2.4 + Math.sqrt(d.deg ?? 1) * 1.1 : 2.2) * this.depthScale(d)
+  }
+
+  /**
+   * How much bigger the "Folder size" option makes a folder: the full amount for a project's
+   * own node, half of it one level down, and so on, so the structure reads at a glance.
+   */
+  depthScale(d) {
+    const boost = (this.folderSize ?? 1) - 1
+    return boost > 0 && d.depth >= 1 ? 1 + boost * 0.5 ** (d.depth - 1) : 1
+  }
+
+  /** How much bigger a folder's dot is than without the option (the tree view makes room for it). */
+  dotGrowth(d) {
+    if (this.layoutMode !== 'graph' && d.depth <= 1) return 0 // the tree view draws no dot for a project
+    return this.dirRadius(d) * (1 - 1 / this.depthScale(d))
+  }
+
+  /** The "Folder size" option changed: lay out again so the spacing follows the new sizes. */
+  setFolderSize(size) {
+    if (size === this.folderSize) return
+    this.folderSize = size
+    this.changed()
+    this.alpha = Math.max(this.alpha, 0.5)
   }
 }
 

@@ -440,7 +440,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   handle('integrations.list', async () => ({ integrations: integrationInfo() }))
 
   // The plugin's options, for the pop-out window, which has no Orca frame to read them from.
-  const SETTING_KEYS = new Set(['showUntouchedFiles', 'effects', 'kubernetes', 'hiddenClusters', 'orca'])
+  const SETTING_KEYS = new Set(['untouchedFiles', 'effects', 'folderSize', 'kubernetes', 'hiddenClusters', 'orca'])
   handle('settings.read', async () => {
     const values: Record<string, JsonValue> = {}
     for (const key of SETTING_KEYS) values[key] = (await orca.settings.get(key)) ?? null

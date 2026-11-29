@@ -453,6 +453,40 @@ test('options: clusters can be hidden one by one or all at once, and are saved',
   assert.equal(again.get('hiddenClusters'), 'kind-dev')
 })
 
+test('untouched files: off, in scope or everywhere, nothing else', async () => {
+  const { Settings } = await import('../panel/settings.js')
+  const settings = new Settings(null)
+  settings.merge({ untouchedFiles: 'sometimes' })
+  assert.equal(settings.get('untouchedFiles'), 'scope', 'an unknown stored value falls back to the default')
+  await settings.set('untouchedFiles', 'all')
+  assert.equal(settings.get('untouchedFiles'), 'all')
+  await settings.set('untouchedFiles', true)
+  await settings.set('untouchedFiles', 'everything')
+  assert.equal(settings.get('untouchedFiles'), 'all', 'wrong values are refused')
+  await settings.set('folderSize', 2.5)
+  await settings.set('folderSize', 9)
+  assert.equal(settings.get('folderSize'), 2.5, 'folder size stays between 1 and 4')
+})
+
+test('folder size: folders near the root grow, deeper ones less, files not at all', () => {
+  s.addSkeleton(['depth-test/top/mid/deep/x.ts'])
+  const dirs = [...s.dirs.values()].filter((d) => ['depth-test', 'top', 'deep'].includes(d.name))
+  const project = dirs.find((d) => d.depth === 1)
+  const top = dirs.find((d) => d.depth === 2)
+  const deep = dirs.find((d) => d.depth === 4)
+  assert.ok(project && top && deep, 'the scene has folders at several depths')
+  const before = [s.dirRadius(project), s.dirRadius(top), s.dirRadius(deep)]
+  s.setFolderSize(3)
+  assert.ok(Math.abs(s.dirRadius(project) - before[0] * 3) < 1e-9, "the project's own node gets the full size")
+  assert.ok(Math.abs(s.dirRadius(top) - before[1] * 2) < 1e-9, 'one level down, half the boost')
+  assert.ok(Math.abs(s.dirRadius(deep) - before[2] * 1.25) < 1e-9, 'three levels down, an eighth')
+  assert.ok(s.layoutDirty, 'the layout follows the new sizes')
+  const file = s.files.get('depth-test/top/mid/deep/x.ts')
+  assert.equal(s.fileScale(file), 1.125, "files get half their folder's boost")
+  s.setFolderSize(1)
+  assert.equal(s.dirRadius(top), before[1])
+})
+
 test('with effects off, calls draw beams but no ripples or sparks', () => {
   s.effects = false
   const ripples = s.ripples.length

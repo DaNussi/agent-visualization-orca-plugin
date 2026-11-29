@@ -28,11 +28,19 @@
     ],
     "settings": [
       {
-        "key": "showUntouchedFiles",
-        "type": "boolean",
-        "title": "Show untouched files",
-        "description": "Draw the rest of the repository dimly, so the files agents touch sit in context.",
-        "default": true
+        "key": "untouchedFiles",
+        "type": "string",
+        "title": "Untouched files",
+        "description": "Draw the rest of the repository dimly, so the files agents touch sit in context: off, for the project in scope, or for every project agents worked in.",
+        "default": "scope",
+        "enum": ["off", "scope", "all"]
+      },
+      {
+        "key": "folderSize",
+        "type": "number",
+        "title": "Folder size",
+        "description": "Draw folders near a project's root bigger, so its structure reads at a glance: 1 draws all folders alike, up to 4 times as big for the top-level folders (half of that one level down, and so on).",
+        "default": 1
       },
       {
         "key": "effects",

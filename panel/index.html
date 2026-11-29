@@ -138,8 +138,11 @@
       .menu h3 { margin: 10px 0 4px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--orca-muted-foreground, #999); }
       .menu .opt { display: flex; align-items: center; gap: 7px; padding: 3px 0; cursor: pointer; }
       .menu .opt input { margin: 0; accent-color: var(--op-read); cursor: pointer; }
+      .menu .opt input[type='range'] { width: 90px; }
       .menu .opt .hint { margin-left: auto; color: var(--orca-muted-foreground, #999); font-size: 11px; white-space: nowrap; }
       .menu .sub-opt { padding-left: 18px; }
+      .menu .label { display: flex; gap: 7px; margin: 3px 0 0; }
+      .menu .label .hint { margin-left: auto; color: var(--orca-muted-foreground, #999); font-size: 11px; }
       .menu .off { opacity: 0.45; cursor: default; }
       .menu .empty, .menu .foot { margin: 4px 0 0; color: var(--orca-muted-foreground, #999); font-size: 11px; }
       .menu .foot { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--orca-border, #2a2a2a); }

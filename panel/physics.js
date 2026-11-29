@@ -5,8 +5,10 @@ import { pack } from './tree-layout.js'
 
 // Force simulation, after d3-force: springs along links, Barnes-Hut repulsion, a weak pull to the
 // island's centre, velocity decay, and an "alpha" temperature that cools so the graph comes to rest.
-const FILE_LINK = 16
-const DIR_LINK = 34
+// Link lengths are the gap between the two dots' edges, so bigger dots sit further apart.
+const FILE_LINK = 8
+const DIR_LINK = 22
+const FILE_SIZE = 2
 const FILE_CHARGE = -15
 const DIR_CHARGE = -40
 const GRAVITY = 0.03
@@ -78,9 +80,11 @@ export const graphMethods = {
     }
     for (const n of nodes) {
       n.deg ||= 1
-      // Busy folders push harder, so big subtrees and separate workspaces get room of their own.
-      if (n.children) n.charge = DIR_CHARGE * (1 + Math.sqrt(n.deg) * 0.5)
+      // Busy folders push harder, so big subtrees and separate workspaces get room of their own,
+      // and so do folders the "Folder size" option draws bigger.
+      if (n.children) n.charge = DIR_CHARGE * (1 + Math.sqrt(n.deg) * 0.5) * this.depthScale(n)
     }
+    for (const n of nodes) n.size = n.children ? this.dirRadius(n) : FILE_SIZE * this.fileScale(n)
     // Deepest first, so each hidden folder can take the position of the node below it.
     this.passes.sort((a, b) => b.depth - a.depth)
     this.nodes = nodes
@@ -138,7 +142,8 @@ export const graphMethods = {
       let y = n.y + n.vy - p.y - p.vy
       if (!x && !y) x = (Math.random() - 0.5) * 1e-6
       const len = Math.sqrt(x * x + y * y)
-      const k = (((len - (n.dir ? FILE_LINK : DIR_LINK)) / len) * alpha) / Math.min(n.deg, p.deg)
+      const rest = (n.dir ? FILE_LINK : DIR_LINK) + n.size + p.size
+      const k = (((len - rest) / len) * alpha) / Math.min(n.deg, p.deg)
       x *= k
       y *= k
       const b = p.deg / (p.deg + n.deg)

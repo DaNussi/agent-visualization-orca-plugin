@@ -17,6 +17,7 @@ const scene = new Scene()
 const settings = new Settings(window.orca?.settings)
 const settingsReady = settings.load().then(() => {
   scene.effects = settings.get('effects')
+  scene.folderSize = settings.get('folderSize')
 })
 const state = {
   mode: 'live', // live | replay | demo
@@ -184,6 +185,7 @@ function show(a, instant = false) {
   if (state.mode === 'demo' && !instant) noteClusters(a, demoClusters)
   if (!belongs(a)) return
   rememberChat(a)
+  skeletonForNewProject(a)
   const ws = agentWorkspace(a)
   scene.apply(withResourceOps(a), {
     agentKey: agentKey(a),
@@ -215,6 +217,52 @@ async function skeletonFor(root) {
 
 // ---------- building the scene for each mode ----------
 
+const SKELETON_PER_PROJECT = 2500
+const SKELETON_TOTAL = 10_000
+/** Skeleton files drawn in this build, per project key (a project is in it once its fetch started). */
+const skeletonDrawn = new Map()
+
+/** A project's main checkout (or else its first worktree), as [[root, ws]], or [] when unknown. */
+function mainRoot(project) {
+  const ws = state.workspaces.filter((w) => w.path && projectOf(w.name) === project)
+  const main = ws.find((w) => w.name === project) ?? ws.find((w) => /^(main|master)$/.test(worktreeOf(w.name))) ?? ws[0]
+  return main ? [[main.path, main.name]] : []
+}
+
+/** Fetch the repositories in parallel and add their files, within the caps. False once a newer build started. */
+async function drawSkeleton(roots, seq) {
+  for (const [, ws] of roots) {
+    const prefix = projectKey(projectOf(ws || 'other'))
+    if (!skeletonDrawn.has(prefix)) skeletonDrawn.set(prefix, 0)
+  }
+  const lists = await Promise.all(roots.map(([root]) => skeletonFor(root).catch(() => [])))
+  if (seq !== buildSeq) return false
+  let total = [...skeletonDrawn.values()].reduce((n, v) => n + v, 0)
+  const keys = []
+  roots.forEach(([, ws], i) => {
+    const prefix = projectKey(projectOf(ws || 'other'))
+    let n = skeletonDrawn.get(prefix) ?? 0
+    for (const f of lists[i]) {
+      if (n >= SKELETON_PER_PROJECT || total >= SKELETON_TOTAL) break
+      keys.push(`${prefix}/${f}`)
+      n++
+      total++
+    }
+    skeletonDrawn.set(prefix, n)
+  })
+  scene.addSkeleton(keys)
+  return true
+}
+
+/** With "Everywhere", a project an agent just started on gets its repository too. */
+function skeletonForNewProject(a) {
+  if (state.mode === 'demo' || settings.get('untouchedFiles') !== 'all' || scopeTarget() || state.scope === 'focused') return
+  const project = projectOf(agentWorkspace(a))
+  if (skeletonDrawn.has(projectKey(project))) return
+  const roots = mainRoot(project)
+  if (roots.length) void drawSkeleton(roots, buildSeq)
+}
+
 let buildSeq = 0
 
 async function rebuild() {
@@ -224,32 +272,27 @@ async function rebuild() {
   scene.now = Date.now()
   if (state.mode === 'demo') {
     registerIntegrations(demo.integrations)
-    if (settings.get('showUntouchedFiles')) for (const [project, files] of demo.projects) scene.addSkeleton(files.map((f) => `${project}/${f}`))
+    if (settings.get('untouchedFiles') !== 'off') for (const [project, files] of demo.projects) scene.addSkeleton(files.map((f) => `${project}/${f}`))
     demo.start()
     return updateEmpty()
   }
   demo.stop()
-  // The repository skeleton, dim, for a single workspace or worktree, or the worktrees of one
-  // project (merged by relative path, so a few worktrees cost little more than one).
+  // The repository skeleton, dim: for a single workspace or worktree, the worktrees of one
+  // project (merged by relative path, so a few worktrees cost little more than one) or, with
+  // "Everywhere", every project agents worked in.
+  const mode = settings.get('untouchedFiles')
   const target = scopeTarget()
-  const roots = !settings.get('showUntouchedFiles')
-    ? []
-    : state.scope === 'focused' && state.focus?.root
-      ? [[state.focus.root, state.focus.ws]]
-      : target
-        ? state.workspaces
-            .filter((w) => w.path && (target.ws ? w.name === target.ws : projectOf(w.name) === target.project))
-            .slice(0, 4)
-            .map((w) => [w.path, w.name])
-        : []
-  const skeleton = new Set()
-  for (const [root, ws] of roots) {
-    const files = await skeletonFor(root)
-    if (seq !== buildSeq) return
-    const prefix = projectKey(projectOf(ws || 'other'))
-    for (const f of files) if (skeleton.size < 2500) skeleton.add(`${prefix}/${f}`)
-  }
-  scene.addSkeleton(skeleton)
+  let roots = []
+  if (mode === 'off') roots = []
+  else if (state.scope === 'focused' && state.focus?.root) roots = [[state.focus.root, state.focus.ws]]
+  else if (target)
+    roots = state.workspaces
+      .filter((w) => w.path && (target.ws ? w.name === target.ws : projectOf(w.name) === target.project))
+      .slice(0, 4)
+      .map((w) => [w.path, w.name])
+  else if (mode === 'all') roots = [...new Set(state.history.filter(belongs).map((a) => projectOf(agentWorkspace(a))))].flatMap(mainRoot)
+  skeletonDrawn.clear()
+  if (!(await drawSkeleton(roots, seq))) return
   if (state.mode === 'live') {
     // Recent history appears already touched, so the tree reflects the last hour's work.
     const since = Date.now() - 60 * 60_000
@@ -735,7 +778,8 @@ settings.onChange((key, value) => {
   if (key === 'effects') {
     scene.effects = value
     needDraw = true
-  } else void rebuild()
+  } else if (key === 'folderSize') scene.setFolderSize(value)
+  else void rebuild()
 })
 
 // ---------- pop out ----------
