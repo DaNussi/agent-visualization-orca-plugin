@@ -393,21 +393,27 @@ export const renderMethods = {
       // "both": name on top, workspace underneath in smaller muted text.
       const twoLines = this.labelMode === 'both' && a.ws
       const main = clip(twoLines ? this.labelFor(a, 'name') : this.labelFor(a), 34)
-      ctx.font = `600 11px ${theme.font}`
-      outlineText(ctx, main, x - ctx.measureText(main).width / 2, twoLines ? y - 30 : y - 18, a.color, theme.bg)
-      if (twoLines) {
-        const sub = clip(a.ws, 40)
-        ctx.font = `10px ${theme.font}`
-        outlineText(ctx, sub, x - ctx.measureText(sub).width / 2, y - 17, theme.muted, theme.bg)
-      }
-      // What it is running, under the orb: "❯ Bash · npm test · 12s +1".
+      // Stacked above the orb, clear of its outermost orbit (background processes, r + 21px), so
+      // the satellites stay visible: name, workspace, then what it is running ("❯ Bash · npm test · 12s +1").
       const { running, shown } = this.activity(a)
+      let lineY = y - this.orbRadius(a, 1, s) - 32
       if (shown) {
         const label = runLabel(shown, this.now, running.length - (running.includes(shown) ? 1 : 0), clip)
         ctx.font = `10px ${theme.font}`
+        const alpha = ctx.globalAlpha
         ctx.globalAlpha *= running.includes(shown) ? 1 : 0.6
-        outlineText(ctx, label, x - ctx.measureText(label).width / 2, y + 22, shown.kind?.color ?? OP_COLORS[shown.op] ?? theme.fg, theme.bg)
+        outlineText(ctx, label, x - ctx.measureText(label).width / 2, lineY, shown.kind?.color ?? OP_COLORS[shown.op] ?? theme.fg, theme.bg)
+        ctx.globalAlpha = alpha
+        lineY -= 13
       }
+      if (twoLines) {
+        const sub = clip(a.ws, 40)
+        ctx.font = `10px ${theme.font}`
+        outlineText(ctx, sub, x - ctx.measureText(sub).width / 2, lineY, theme.muted, theme.bg)
+        lineY -= 13
+      }
+      ctx.font = `600 11px ${theme.font}`
+      outlineText(ctx, main, x - ctx.measureText(main).width / 2, lineY - 1, a.color, theme.bg)
     }
     ctx.globalAlpha = 1
   },

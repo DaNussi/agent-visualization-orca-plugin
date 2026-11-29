@@ -8,11 +8,12 @@
 # Agentscope — an Orca plugin
 
 [![CI](https://github.com/DaNussi/agent-visualization-orca-plugin/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/DaNussi/agent-visualization-orca-plugin/actions/workflows/ci.yml)
+[![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](https://claude.com/claude-code)
 
 Watch every AI agent working in Orca, live. Each project is drawn as a graph of its files; each agent is a glowing orb
 that flies to the files it works on, with a beam per tool call coloured by what it does: **read**, **edit**, **write**, **delete** or **search**.
 
-![Five agents at work across two projects, with the Orca island below](assets/screenshots/overview.webp)
+![Demo: five simulated agents at work across two projects, then the camera following whoever is busy](assets/screenshots/demo.webp)
 
 ## What it does
 

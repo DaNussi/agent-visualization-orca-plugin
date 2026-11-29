@@ -269,7 +269,7 @@ function sections() {
               `<g>${arc(60, 36, 13, 0, 126, TOOL_KINDS.shell.color, 2)}${spin(60, 36, '1.3s')}</g>` +
               text(60, 64, '❯ Bash · npm test · 12s', TOOL_KINDS.shell.color, 7)
           ),
-          'While a tool runs, an arc spins around the orb in the colour of the tool, and a line under the orb says what it runs and for how long (<code>+1</code> means one more call is running).'
+          'While a tool runs, an arc spins around the orb in the colour of the tool, and a line under its name says what it runs and for how long (<code>+1</code> means one more call is running).'
         ],
         [
           'Process satellites',
