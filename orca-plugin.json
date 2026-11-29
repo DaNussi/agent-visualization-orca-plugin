@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-visualization",
   "name": "Agentscope",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Watch every running agent fly across your file tree: a live, replayable, Gource-style view of which files each agent reads, edits and creates.",
   "author": {
     "name": "Daniel Nussbaum"
